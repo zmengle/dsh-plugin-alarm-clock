@@ -1,0 +1,45 @@
+{
+  "name": "dsh-plugin-alarm-clock",
+  "version": "0.3.1",
+  "type": "module",
+  "description": "闹钟：DSH 左侧栏入口的桌面闹钟，支持任意数量闹钟、跨时区/重复规则、本地音频文件当铃声、贪睡与全屏响铃层，带指针表盘、世界时钟与可切换/上传的背景，并给模型 alarm_clock_* 工具。",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.4 <0.3.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "alarm-clock",
+    "alarm",
+    "world-clock",
+    "timezone",
+    "alarm-background",
+    "闹钟",
+    "世界时钟",
+    "自定义铃声",
+    "闹钟背景"
+  ],
+  "license": "MIT"
+}

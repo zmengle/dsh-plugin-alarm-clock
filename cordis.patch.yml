@@ -1,0 +1,6 @@
+# 闹钟 bundle patch：插入一条行，注册双面插件（host + client）。
+# 行 id 必须与 profile 的依赖名一致；name 必须能解析到这个包（本地开发用 link:）。
+- insert:
+    - id: alarm-clock
+      name: dsh-plugin-alarm-clock
+      config: {}
