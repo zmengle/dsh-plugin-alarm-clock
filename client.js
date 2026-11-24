@@ -19,6 +19,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   const WEEK_FULL = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
   const REPEATS = [['once', '仅一次'], ['daily', '每天'], ['weekdays', '工作日'], ['custom', '自选']]
   const SNOOZE_CHOICES = [1, 3, 5, 10, 15, 20, 30, 45, 60]
+  const TIMER_PRESETS = [1, 3, 5, 10, 15, 25, 45, 60]
+  const TIMER_REMIND_CHOICES = [0, 1, 3, 5, 10, 15, 30, 60]
   const AUDIO_EXT_MIME = {
     mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', m4a: 'audio/mp4',
     mp4: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', opus: 'audio/ogg', weba: 'audio/webm', webm: 'audio/webm',
@@ -27,6 +29,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   /** 世界时钟的 localStorage 键；只存 UI 偏好，不碰闹钟数据。 */
   const WORLD_KEY = 'dsh-alarm-clock:world'
   const BACKGROUND_VIEW_KEY = 'dsh-alarm-clock:bg-views'
+  const CARD_VIEW_KEY = 'dsh-alarm-clock:cards-view'
+  const CARD_ORDER_KEY = 'dsh-alarm-clock:card-order'
   const MAX_WORLD_CLOCKS = 12
   const LOCAL_ZONE = (() => {
     try {
@@ -38,6 +42,20 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 
   /** 闹钟编辑器的「自定义 IANA」选项值。 */
   const ZONE_CUSTOM = '__custom__'
+
+  const CARD_FILTERS = [
+    ['all', '全部'],
+    ['alarm', '闹钟'],
+    ['timer', '倒计时'],
+    ['running', '运行中'],
+    ['off', '已关闭'],
+    ['missed', '已错过'],
+  ]
+  const CARD_SIZES = [
+    ['s', '小'],
+    ['m', '中'],
+    ['l', '大'],
+  ]
 
   /** 内置背景（CSS 渐变，不占图片流量）。 */
   const BUILTIN_BACKGROUNDS = [
@@ -352,16 +370,58 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     }
   }
 
+  function readCardViewPrefs() {
+    const fallback = { cardFilter: 'all', cardSize: 'm' }
+    try {
+      if (typeof localStorage === 'undefined') return fallback
+      const raw = localStorage.getItem(CARD_VIEW_KEY)
+      if (raw === null) return fallback
+      const parsed = JSON.parse(raw)
+      const filter = CARD_FILTERS.some(([value]) => value === parsed?.filter) ? parsed.filter : 'all'
+      const size = CARD_SIZES.some(([value]) => value === parsed?.size) ? parsed.size : 'm'
+      return { cardFilter: filter, cardSize: size }
+    } catch {
+      return fallback
+    }
+  }
+
+  function saveCardViewPrefs() {
+    try {
+      if (typeof localStorage === 'undefined') return
+      localStorage.setItem(CARD_VIEW_KEY, JSON.stringify({ filter: ui.cardFilter, size: ui.cardSize }))
+    } catch { /* 隐私模式写不了，忽略 */ }
+  }
+
+  function readCardOrder() {
+    try {
+      if (typeof localStorage === 'undefined') return []
+      const raw = localStorage.getItem(CARD_ORDER_KEY)
+      if (raw === null) return []
+      const parsed = JSON.parse(raw)
+      if (!Array.isArray(parsed)) return []
+      return parsed.filter((key) => typeof key === 'string' && key !== '').slice(0, 500)
+    } catch {
+      return []
+    }
+  }
+
+  function saveCardOrder() {
+    try {
+      if (typeof localStorage === 'undefined') return
+      localStorage.setItem(CARD_ORDER_KEY, JSON.stringify(ui.cardOrder))
+    } catch { /* 隐私模式写不了，忽略 */ }
+  }
+
   // -------------------------------------------------------------------------
   // 样式
   // -------------------------------------------------------------------------
-
   const CSS = `
 .ac-root{position:relative;display:flex;flex-direction:column;flex:1 1 auto;width:100%;height:100%;min-height:0;box-sizing:border-box;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5;contain:layout style}
 .ac-head{flex:none;display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .ac-brand{display:flex;align-items:center;gap:8px;min-width:0;color:var(--dsw-alias-label-primary)}
 .ac-title{font-size:15px;font-weight:600;letter-spacing:.2px;white-space:nowrap}
 .ac-headActions{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ac-headScope{font-size:10px;font-weight:600;letter-spacing:.6px;color:var(--dsw-alias-label-secondary);white-space:nowrap;margin-right:2px}
 .ac-tabs{flex:none;display:flex;align-items:center;gap:2px;padding:0 18px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .ac-tab{position:relative;height:34px;padding:0 10px;border:0;background:none;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
 .ac-tab:hover{color:var(--dsw-alias-label-primary)}
@@ -590,6 +650,241 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-ringHint{margin-top:14px;font-size:11px;color:rgba(255,255,255,.45)}
 .ac-ringHint .ac-kbd{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.22);color:rgba(255,255,255,.7)}
 
+/* 页签级动作 */
+.ac-sectionActions{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ac-sectionActions .ac-primary{height:28px;font-size:11.5px;padding:0 10px}
+
+/* 倒计时卡片 */
+.ac-timerGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.ac-timerCard,.ac-timerTile{position:relative;min-height:186px;border-radius:16px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:#fff}
+.ac-timerCard{padding:14px 15px;box-sizing:border-box}
+.ac-timerCard[data-paused="true"]{opacity:.78}
+.ac-timerCard[data-firing="true"]{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 1px color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent),0 8px 24px color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent)}
+.ac-timerCardShade,.ac-timerTileShade{position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(5,7,10,.16),rgba(5,7,10,.74));pointer-events:none}
+.ac-timerCardInner{position:relative;z-index:2;display:flex;flex-direction:column;min-height:158px}
+.ac-timerCardTop{display:flex;align-items:center;gap:6px;min-width:0}
+.ac-timerCardLabel{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13.5px;font-weight:600;text-shadow:0 1px 8px rgba(0,0,0,.4);min-width:0}
+.ac-timerCard .ac-badge,.ac-timerTile .ac-badge{color:#fff;border-color:rgba(255,255,255,.38);opacity:.92}
+.ac-timerCardTime{margin-top:10px;font-size:38px;line-height:1;font-weight:300;letter-spacing:-1.6px;font-variant-numeric:tabular-nums;font-feature-settings:"tnum";white-space:nowrap}
+.ac-timerCardMeta{margin-top:5px;font-size:11px;color:rgba(255,255,255,.72)}
+.ac-timerBar{margin-top:auto;display:block;height:5px;border-radius:999px;background:rgba(255,255,255,.2);overflow:hidden}
+.ac-timerBarFill{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-brand-primary);transition:width .35s linear}
+.ac-timerCardActions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px}
+.ac-timerCardActions .ac-ghost{height:24px;padding:0 8px;font-size:11px;background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.28);color:#fff}
+.ac-timerCardActions .ac-ghost:hover{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.5);color:#fff}
+.ac-timerCardActions .ac-danger{color:#ffd7d7;border-color:rgba(255,110,110,.55)}
+.ac-timerCardActions .ac-danger:hover{background:rgba(255,80,80,.28);border-color:rgba(255,120,120,.8);color:#fff}
+.ac-timerTile{display:flex;flex-direction:column;cursor:pointer;transition:border-color .15s,transform .15s,box-shadow .15s}
+.ac-timerTile:hover{border-color:var(--dsw-alias-brand-primary);transform:translateY(-1px);box-shadow:0 10px 26px rgba(0,0,0,.24)}
+.ac-timerTile:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ac-timerTileInner{position:relative;z-index:2;display:flex;flex-direction:column;justify-content:space-between;flex:1 1 auto;padding:14px 15px;min-height:184px;box-sizing:border-box}
+.ac-timerTileTop{display:flex;align-items:flex-start;gap:8px}
+.ac-timerTileLabel{flex:1 1 auto;min-width:0;font-size:14px;font-weight:600;text-shadow:0 1px 8px rgba(0,0,0,.45);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ac-timerTileEdit{flex:none;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;border-radius:8px;border:1px solid rgba(255,255,255,.26);background:rgba(10,12,16,.42);color:#fff;cursor:pointer;opacity:0;transition:opacity .15s,background .15s}
+.ac-timerTile:hover .ac-timerTileEdit,.ac-timerTileEdit:focus-visible{opacity:1}
+.ac-timerTileEdit:hover{background:rgba(10,12,16,.72)}
+.ac-timerTileTime{font-size:32px;line-height:1;font-weight:300;letter-spacing:-1.3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ac-timerTileMeta{margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:rgba(255,255,255,.76)}
+.ac-timerTileBadge{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:999px;border:1px solid rgba(255,255,255,.26);background:rgba(10,12,16,.32);font-size:10px}
+.ac-timerTilePlay{position:absolute;z-index:3;left:50%;top:48%;transform:translate(-50%,-50%);width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.38);color:#fff;opacity:.55;transition:opacity .15s}
+.ac-timerTile:hover .ac-timerTilePlay{opacity:1}
+.ac-timerNum{width:86px;font-variant-numeric:tabular-nums}
+.ac-timerEditor{width:min(620px,100%)}
+.ac-timerPill{margin-top:6px;flex-wrap:wrap}
+.ac-linkBtn{padding:0;border:0;background:none;color:var(--dsw-alias-brand-primary);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;border-bottom:1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)}
+.ac-linkBtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:4px}
+
+/* 提前提醒浮层 */
+.ac-reminders{position:fixed;right:18px;bottom:18px;z-index:59000;display:flex;flex-direction:column;gap:8px;width:min(360px,calc(100vw - 36px));pointer-events:none}
+.ac-reminder{pointer-events:auto;display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border-radius:14px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-overlay);box-shadow:0 16px 42px rgba(0,0,0,.32);animation:ac-rise .2s ease}
+.ac-reminderIcon{flex:none;width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent);color:var(--dsw-alias-brand-primary)}
+.ac-reminderMain{flex:1 1 auto;min-width:0}
+.ac-reminderTitle{font-size:12.5px;font-weight:600;line-height:1.4;overflow-wrap:anywhere}
+.ac-reminderMeta{margin-top:2px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.ac-reminderClose{flex:none;width:24px;height:24px}
+
+/* 单页：时钟区 */
+.ac-clockHead{flex-wrap:wrap}
+.ac-clockHead .ac-sectionActions{margin-left:auto;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ac-clockBoard{display:flex;height:248px;border:1px solid var(--dsw-alias-border-l1);border-radius:18px;overflow:hidden;background:radial-gradient(120% 160% at 8% -30%, color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent), transparent 60%), var(--dsw-alias-bg-layer-1)}
+.ac-clockLocal{width:372px;flex:none;display:flex;align-items:center;gap:20px;padding:20px 22px;border-right:1px solid var(--dsw-alias-border-l1);min-width:0}
+.ac-clockLocalDial{flex:none;width:158px;height:158px;display:flex;align-items:center;justify-content:center}
+.ac-clockLocalDial svg{width:100%;height:100%}
+.ac-clockLocalInfo{min-width:0}
+.ac-clockLocalCity{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-clockLocalTime{margin-top:8px;display:flex;align-items:baseline;gap:1px;white-space:nowrap}
+.ac-clockLocalMain{font-size:52px;line-height:.95;font-weight:300;letter-spacing:-2.4px;font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.ac-clockLocalSeconds{font-size:19px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.ac-clockLocalSuffix{margin-left:3px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);letter-spacing:.4px}
+.ac-clockLocalDate{margin-top:9px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.ac-clockLocalGmt{margin-top:4px;font-size:10.5px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-clockZones{flex:1 1 auto;min-width:0;display:flex;align-items:stretch;padding:14px 0 14px 6px;overflow-x:auto;overflow-y:hidden}
+.ac-clockZone{position:relative;width:158px;flex:none;display:flex;flex-direction:column;align-items:center;padding:4px 10px 0;border-left:1px solid var(--dsw-alias-border-l1)}
+.ac-clockZone:first-child{border-left:0}
+.ac-clockZoneCity{font-size:11.5px;color:var(--dsw-alias-label-primary);opacity:.86;height:18px;display:flex;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-shadow:0 1px 5px rgba(0,0,0,.45)}
+.ac-clockZone .ac-dial{margin-top:4px}
+.ac-clockZoneTime{margin-top:7px;font-size:22px;line-height:1.1;font-weight:500;letter-spacing:-.6px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ac-clockZoneDate{margin-top:3px;font-size:10px;color:var(--dsw-alias-label-secondary);height:14px;white-space:nowrap}
+.ac-clockZoneGmt{margin-top:1px;font-size:9.5px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}
+.ac-clockZoneRemove{position:absolute;top:2px;right:2px;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:1px solid transparent;border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);cursor:pointer;opacity:0;transition:opacity .15s,color .15s}
+.ac-clockZone:hover .ac-clockZoneRemove,.ac-clockZoneRemove:focus-visible{opacity:1}
+.ac-clockZoneRemove:hover{color:var(--dsw-alias-state-error-primary)}
+.ac-clockAdd{width:138px;flex:none;margin:4px 0 4px 10px;border:1px dashed var(--dsw-alias-border-l2);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;background:transparent;cursor:pointer}
+.ac-clockAdd:hover{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+.ac-clockAddPlus{width:26px;height:26px;border-radius:50%;border:1px solid currentColor;display:flex;align-items:center;justify-content:center;font-size:16px}
+
+/* 单页：卡片工具栏 */
+.ac-cardsHead{flex-wrap:wrap;row-gap:8px}
+.ac-filters{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-left:4px}
+.ac-chipCount{font-size:10px;opacity:.72}
+.ac-cardTools{margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ac-sizes{display:flex;align-items:center;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+.ac-sizeBtn{height:24px;min-width:30px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}
+.ac-sizeBtn[data-active="true"]{background:rgba(238,241,247,.94);color:#0b0d12;font-weight:600}
+.ac-sizeBtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.ac-newWrap{position:relative}
+.ac-newMenu{position:absolute;right:0;top:calc(100% + 6px);z-index:52000;min-width:156px;padding:4px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-overlay);box-shadow:0 16px 40px rgba(0,0,0,.32);display:flex;flex-direction:column;gap:2px}
+.ac-newMenu button{height:32px;padding:0 9px;display:flex;align-items:center;gap:8px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.ac-newMenu button:hover{background:var(--dsw-alias-bg-layer-1)}
+.ac-menuScrim{position:fixed;inset:0;z-index:51999;background:transparent}
+
+/* 单页：统一卡片网格与尺寸 */
+.ac-cardGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;align-items:stretch}
+.ac-cardGrid[data-size="s"]{grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.ac-cardGrid[data-size="l"]{grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}
+.ac-cardGrid[data-size="s"] .ac-alarmCard,
+.ac-cardGrid[data-size="s"] .ac-timerTile,
+.ac-cardGrid[data-size="s"] .ac-timerCard{height:132px;min-height:132px}
+.ac-cardGrid[data-size="m"] .ac-alarmCard,
+.ac-cardGrid[data-size="m"] .ac-timerTile,
+.ac-cardGrid[data-size="m"] .ac-timerCard{height:218px;min-height:218px}
+.ac-cardGrid[data-size="l"] .ac-alarmCard,
+.ac-cardGrid[data-size="l"] .ac-timerTile,
+.ac-cardGrid[data-size="l"] .ac-timerCard{height:300px;min-height:300px}
+.ac-cardGrid[data-size="l"] .ac-alarmTime{font-size:56px}
+.ac-cardGrid[data-size="l"] .ac-alarmMeta{font-size:12px}
+.ac-cardGrid[data-size="l"] .ac-alarmNext{font-size:12.5px}
+.ac-cardGrid[data-size="l"] .ac-timerTileInner{min-height:298px;padding:18px 18px}
+.ac-cardGrid[data-size="l"] .ac-timerTileTime{font-size:46px}
+.ac-cardGrid[data-size="l"] .ac-timerCard{padding:18px}
+.ac-cardGrid[data-size="l"] .ac-timerCardInner{min-height:262px}
+.ac-cardGrid[data-size="l"] .ac-timerCardTime{font-size:46px;margin-top:14px}
+.ac-cardGrid[data-size="s"] .ac-timerTile .ac-heroBg,
+.ac-cardGrid[data-size="s"] .ac-timerCard .ac-heroBg,
+.ac-cardGrid[data-size="s"] .ac-timerTileShade,
+.ac-cardGrid[data-size="s"] .ac-timerCardShade{display:none}
+.ac-cardGrid[data-size="s"] .ac-timerTile,
+.ac-cardGrid[data-size="s"] .ac-timerCard{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}
+.ac-cardGrid[data-size="s"] .ac-timerTileInner{min-height:auto;height:100%;padding:12px 14px;justify-content:center;gap:2px}
+.ac-cardGrid[data-size="s"] .ac-timerTilePlay,
+.ac-cardGrid[data-size="s"] .ac-timerTileMeta,
+.ac-cardGrid[data-size="s"] .ac-timerCardMeta,
+.ac-cardGrid[data-size="s"] .ac-timerBar{display:none}
+.ac-cardGrid[data-size="s"] .ac-timerTileLabel{font-size:12px}
+.ac-cardGrid[data-size="s"] .ac-timerTileTime{font-size:26px;margin-top:2px}
+.ac-cardGrid[data-size="s"] .ac-timerTileBottom{margin-top:4px;display:flex;align-items:baseline;gap:8px}
+.ac-cardGrid[data-size="s"] .ac-timerCardInner{min-height:auto;height:100%;justify-content:center;gap:2px}
+.ac-cardGrid[data-size="s"] .ac-timerCardTime{font-size:27px;margin-top:2px}
+.ac-cardGrid[data-size="s"] .ac-timerCardActions{margin-top:6px}
+.ac-cardGrid[data-size="s"] .ac-timerCardActions .ac-ghost{height:22px;padding:0 7px;font-size:10px}
+.ac-cardGrid[data-size="s"] .ac-alarmCard{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}
+.ac-cardGrid[data-size="s"] .ac-alarmCard .ac-heroBg,
+.ac-cardGrid[data-size="s"] .ac-alarmCard .ac-cardShade{display:none}
+.ac-cardGrid[data-size="s"] .ac-alarmMeta,
+.ac-cardGrid[data-size="s"] .ac-alarmNext{display:none}
+.ac-cardGrid[data-size="s"] .ac-alarmTime{font-size:30px;margin-top:4px}
+.ac-cardGrid[data-size="s"] .ac-alarmCard{padding:12px 14px}
+.ac-cardGrid[data-size="s"] .ac-alarmTop .ac-badge{display:none}
+.ac-cardGrid[data-size="s"] .ac-alarmLabel{font-size:12px}
+
+/* 单页：闹钟卡 */
+.ac-alarmCard{position:relative;height:218px;min-height:218px;border-radius:16px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);background:radial-gradient(100% 140% at 100% 0%, color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent), transparent 55%), var(--dsw-alias-bg-layer-1);padding:14px 15px;box-sizing:border-box;cursor:pointer;color:#fff}
+.ac-alarmCard[data-disabled="true"]{opacity:.68}
+.ac-alarmCard[data-has-bg="false"]{color:var(--dsw-alias-label-primary)}
+.ac-alarmCard:hover{border-color:var(--dsw-alias-border-l2)}
+.ac-alarmCard:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.ac-cardInner{position:relative;z-index:2;display:flex;flex-direction:column;height:100%}
+.ac-cardShade{position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(5,7,10,.12),rgba(5,7,10,.74));pointer-events:none}
+.ac-cardShade[data-kind="plain"]{display:none}
+.ac-alarmTop{display:flex;align-items:center;gap:8px}
+.ac-alarmLabel{display:flex;align-items:center;gap:6px;min-width:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 8px rgba(0,0,0,.4)}
+.ac-alarmCard[data-has-bg="false"] .ac-alarmLabel{text-shadow:none}
+.ac-alarmTop .ac-toggle{margin-left:auto}
+.ac-alarmTime{margin-top:9px;font-size:44px;line-height:1;font-weight:300;letter-spacing:-1.8px;font-variant-numeric:tabular-nums;font-feature-settings:"tnum";text-shadow:0 1px 10px rgba(0,0,0,.4)}
+.ac-alarmCard[data-has-bg="false"] .ac-alarmTime{text-shadow:none}
+.ac-alarmMeta{margin-top:6px;font-size:11px;color:rgba(255,255,255,.74);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-alarmCard[data-has-bg="false"] .ac-alarmMeta{color:var(--dsw-alias-label-secondary)}
+.ac-alarmNext{margin-top:auto;display:flex;align-items:center;gap:6px;font-size:11px;color:rgba(255,255,255,.82)}
+.ac-alarmCard[data-has-bg="false"] .ac-alarmNext{color:var(--dsw-alias-label-secondary)}
+
+.ac-chipCount{font-size:10px;opacity:.72}
+.ac-emptyActions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:center}
+
+/* 背景选择器（紧凑） */
+.ac-bgGridCompact{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));max-height:230px;overflow:auto}
+.ac-bgNone{justify-content:center}
+.ac-bgNoneThumb{display:flex;width:100%;height:72px;border-radius:9px;border:1px dashed var(--dsw-alias-border-l2);align-items:center;justify-content:center;color:var(--dsw-alias-label-secondary);font-size:12px;background:repeating-linear-gradient(135deg,var(--dsw-alias-bg-layer-1) 0 8px,var(--dsw-alias-bg-layer-2) 8px 16px)}
+.ac-bgNone[data-active="true"] .ac-bgNoneThumb{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+
+/* 单页响应式 */
+@media (max-width:980px){.ac-clockBoard{height:auto;flex-direction:column}.ac-clockLocal{width:100%;border-right:0;border-bottom:1px solid var(--dsw-alias-border-l1);padding:16px}.ac-clockZones{padding:10px 0 10px 4px}.ac-clockZone{width:142px}.ac-clockAdd{width:124px}.ac-clockLocalMain{font-size:44px}}
+
+/* 页面背景 + 全宽内容 + 半透明渐变卡片 */
+.ac-root{background:transparent}
+.ac-pageBg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.ac-pageBg .ac-heroBg{position:absolute;inset:0}
+.ac-pageBg .ac-heroBg{position:absolute;inset:0;filter:blur(22px) brightness(.62) saturate(.85);transform:scale(1.08)}
+.ac-pageBg .ac-heroScrim{background:rgba(4,7,12,.22)}
+.ac-pageScrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,7,12,.25),rgba(4,7,12,.4))}
+.ac-head{position:relative;z-index:3;width:100%;max-width:none;margin:0;box-sizing:border-box;padding:0 24px;background:linear-gradient(180deg,rgba(6,9,14,.7) 0%,rgba(6,9,14,.3) 60%,rgba(6,9,14,0) 100%);backdrop-filter:blur(10px);border-bottom:0}
+.ac-scroll{position:relative;z-index:1;width:100%;max-width:none;margin:0;box-sizing:border-box;padding:18px 24px}
+.ac-foot{position:relative;z-index:1;width:100%;max-width:none;margin:0;box-sizing:border-box;padding:0 24px;background:linear-gradient(0deg,rgba(6,9,14,.78),rgba(6,9,14,0))}
+.ac-clockBoard{background:linear-gradient(135deg,rgba(18,24,34,.88),rgba(8,12,18,.78));backdrop-filter:blur(18px);border-color:rgba(255,255,255,.14);box-shadow:0 18px 50px rgba(0,0,0,.32)}
+.ac-sectionHead{background:transparent;border:0;border-radius:0;padding:2px 2px;box-shadow:none;backdrop-filter:none}
+.ac-sectionTitle{color:rgba(255,255,255,.86);text-shadow:0 1px 7px rgba(0,0,0,.62)}
+.ac-sectionHint{color:rgba(255,255,255,.58);text-shadow:0 1px 6px rgba(0,0,0,.55)}
+.ac-clockEmpty{flex:1;margin:14px 16px 14px 10px;border:1px dashed rgba(255,255,255,.22);border-radius:12px;display:flex;align-items:center;justify-content:center;gap:10px;color:rgba(238,241,247,.62);font:inherit;font-size:12px;background:rgba(8,12,18,.18);cursor:pointer}
+.ac-clockEmpty:hover{border-color:rgba(238,241,247,.55);color:#eef1f7}
+.ac-cardGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;align-items:stretch}
+.ac-cardGrid[data-size="s"]{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.ac-cardGrid[data-size="m"]{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
+.ac-cardGrid[data-size="l"]{grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}
+.ac-alarmCard,
+.ac-timerTile,
+.ac-timerCard{border-color:rgba(255,255,255,.13);box-shadow:0 16px 40px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.14);color:#fff}
+.ac-alarmCard:hover,
+.ac-timerTile:hover,
+.ac-timerCard:hover{border-color:rgba(255,255,255,.3)}
+.ac-alarmCard[data-has-bg="false"]{background-color:#1a2230;background-image:radial-gradient(120% 150% at 100% 0%,rgba(108,132,190,.26),transparent 58%),linear-gradient(135deg,rgba(38,44,60,.98),rgba(11,15,23,.96))}
+.ac-alarmCard[data-has-bg="false"] .ac-cardShade{display:none}
+.ac-alarmCard[data-disabled="true"]{opacity:1 !important}
+.ac-alarmCard[data-disabled="true"] .ac-alarmLabel,
+.ac-alarmCard[data-disabled="true"] .ac-alarmTime,
+.ac-alarmCard[data-disabled="true"] .ac-alarmMeta,
+.ac-alarmCard[data-disabled="true"] .ac-alarmNext{opacity:.62}
+.ac-timerCardShade,.ac-timerTileShade{background:linear-gradient(180deg,rgba(5,7,10,.14),rgba(5,7,10,.66))}
+.ac-cardShade{background:linear-gradient(180deg,rgba(5,7,10,.10),rgba(5,7,10,.62))}
+.ac-cardGrid[data-size="s"] .ac-alarmCard,
+.ac-cardGrid[data-size="s"] .ac-timerTile,
+.ac-cardGrid[data-size="s"] .ac-timerCard{background:linear-gradient(135deg,rgba(42,50,68,.9),rgba(11,15,23,.86));color:#fff}
+.ac-cardGrid[data-size="s"] .ac-alarmCard .ac-heroBg,
+.ac-cardGrid[data-size="s"] .ac-timerTile .ac-heroBg,
+.ac-cardGrid[data-size="s"] .ac-timerCard .ac-heroBg,
+.ac-cardGrid[data-size="s"] .ac-timerTileShade,
+.ac-cardGrid[data-size="s"] .ac-timerCardShade,
+.ac-cardGrid[data-size="s"] .ac-alarmCard .ac-cardShade{display:none}
+.ac-cardGrid[data-size="s"] .ac-alarmCard .ac-alarmMeta,
+.ac-cardGrid[data-size="s"] .ac-alarmCard .ac-alarmNext{display:none}
+.ac-dragHandle{cursor:grab;color:rgba(255,255,255,.38);font-size:13px;line-height:1;padding:2px 1px;user-select:none;flex:none;touch-action:none}
+.ac-dragHandle:active{cursor:grabbing;color:#fff}
+.ac-alarmCard[data-dragging="true"],
+.ac-timerTile[data-dragging="true"],
+.ac-timerCard[data-dragging="true"]{opacity:.5;transform:scale(.99)}
+.ac-cleanMissed{flex:none;margin-left:2px}
+.ac-toggle[data-on="false"]{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.24)}
+.ac-toggle[data-on="false"] .ac-toggleKnob{background:rgba(238,241,247,.72)}
+.ac-timerTilePlay{opacity:.52}
+.ac-timerTile:hover .ac-timerTilePlay{opacity:1}
 /* toast */
 .ac-toasts{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:61000;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
 .ac-toast{pointer-events:auto;display:flex;align-items:center;gap:8px;max-width:min(520px,90vw);padding:9px 14px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.28);animation:ac-rise .18s ease}
@@ -602,7 +897,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 @keyframes ac-shake{0%,100%{transform:rotate(0)}10%{transform:rotate(-9deg)}20%{transform:rotate(8deg)}30%{transform:rotate(-7deg)}40%{transform:rotate(6deg)}50%{transform:rotate(-4deg)}60%{transform:rotate(3deg)}70%{transform:rotate(0)}}
 @keyframes ac-pulse{0%{transform:scale(.92);opacity:.7}70%{transform:scale(1.5);opacity:0}100%{transform:scale(1.5);opacity:0}}
 @media (prefers-reduced-motion:reduce){.ac-ringBell,.ac-ringPulse,.ac-toast,.ac-scrim{animation:none!important}}
-@media (max-width:640px){.ac-scroll{padding:12px}.ac-hero{padding:16px}.ac-heroRow{flex-direction:column;align-items:flex-start;gap:12px}.ac-heroDial{width:140px;height:140px}.ac-clock{font-size:44px}.ac-time{font-size:21px;min-width:64px}.ac-tabs{padding:0 12px}.ac-worldMain{flex-direction:column;align-items:flex-start;gap:12px;padding:16px}.ac-worldDial{width:170px;height:170px}.ac-worldClock{font-size:36px}.ac-worldGrid{grid-template-columns:1fr}.ac-cityRemove{opacity:.7}.ac-ringClock{font-size:44px}.ac-ringBtn{min-width:112px;height:42px}.ac-dialog{padding:16px}.ac-scrim,.ac-ringScrim{padding:12px}}
+@media (max-width:640px){.ac-scroll{padding:12px}.ac-hero{padding:16px}.ac-heroRow{flex-direction:column;align-items:flex-start;gap:12px}.ac-heroDial{width:140px;height:140px}.ac-clock{font-size:44px}.ac-time{font-size:21px;min-width:64px}.ac-tabs{padding:0 12px}.ac-worldMain{flex-direction:column;align-items:flex-start;gap:12px;padding:16px}.ac-worldDial{width:170px;height:170px}.ac-worldClock{font-size:36px}.ac-worldGrid{grid-template-columns:1fr}.ac-cityRemove{opacity:.7}.ac-ringClock{font-size:44px}.ac-ringBtn{min-width:112px;height:42px}.ac-dialog{padding:16px}.ac-scrim,.ac-ringScrim{padding:12px}.ac-timerGrid{grid-template-columns:1fr}.ac-timerTileEdit{opacity:1}.ac-reminders{right:10px;bottom:10px;width:calc(100vw - 20px)}}
 `
 
   function installStyles() {
@@ -666,6 +961,37 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     if (h > 0) return '还有 ' + h + ' 小时 ' + m + ' 分'
     if (m > 0) return '还有 ' + m + ' 分 ' + s + ' 秒'
     return '还有 ' + s + ' 秒'
+  }
+
+  /** 倒计时读数：>=1 小时显示 H:MM:SS，否则 MM:SS。 */
+  function durationClock(ms) {
+    const total = Math.max(0, Math.ceil((Number(ms) || 0) / 1000))
+    const h = Math.floor(total / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const s = total % 60
+    return h > 0 ? h + ':' + pad2(m) + ':' + pad2(s) : pad2(m) + ':' + pad2(s)
+  }
+
+  /** 倒计时剩余毫秒：运行中按 endAt 本地推进，暂停时用 Host 快照里的剩余值。 */
+  function timerRemaining(timer, now) {
+    if (timer === null || timer === undefined) return 0
+    if (timer.paused === true) return Math.max(0, Number(timer.remainingMs) || 0)
+    if (timer.fired === true) return 0
+    if (typeof timer.endAt !== 'number' || !Number.isFinite(timer.endAt)) {
+      return Math.max(0, Number(timer.remainingMs) || 0)
+    }
+    return Math.max(0, timer.endAt - now)
+  }
+
+  /** "25 分钟" / "1 小时 5 分" 这种说法。 */
+  function durationShort(ms) {
+    const total = Math.max(1, Math.round((Number(ms) || 0) / 1000))
+    const h = Math.floor(total / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const s = total % 60
+    if (h > 0) return h + ' 小时' + (m > 0 ? ' ' + m + ' 分' : '')
+    if (m > 0) return m + ' 分钟' + (s > 0 ? ' ' + s + ' 秒' : '')
+    return s + ' 秒'
   }
 
   function bytesText(bytes) {
@@ -963,6 +1289,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   let previewTimer = 0
   let activeRingId = null
   let fallbackUsed = false
+  let cueAudio = null
+  let cueTimer = 0
 
   function ensureAudio() {
     if (audioEl !== null) return audioEl
@@ -1045,8 +1373,9 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     if (typeof Notification === 'undefined') return
     if (Notification.permission !== 'granted') return
     try {
-      const n = new Notification('⏰ ' + ring.label, {
-        body: hms(Date.now()) + (ring.round > 1 ? ' · 第 ' + ring.round + ' 次响铃' : '') + ' · DSH 闹钟',
+      const isTimer = ring.kind === 'timer'
+      const n = new Notification((isTimer ? '⏳ ' : '⏰ ') + ring.label, {
+        body: hms(Date.now()) + (ring.round > 1 ? (isTimer ? ' · 第 ' + ring.round + ' 轮' : ' · 第 ' + ring.round + ' 次响铃') : '') + ' · DSH ' + (isTimer ? '倒计时' : '闹钟'),
         tag: 'dsh-alarm-clock-' + ring.id,
         requireInteraction: true,
         silent: true,
@@ -1157,9 +1486,10 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     return data
   }
 
-  async function uploadBackground(file) {
+  async function uploadBackground(file, options) {
     if (file.size > 12 * 1024 * 1024) throw new Error('图片太大（上限 12MB）')
-    const response = await fetch(API + '/backgrounds/upload', {
+    const select = !(options !== null && options !== undefined && options.select === false)
+    const response = await fetch(API + '/backgrounds/upload' + (select ? '' : '?select=0'), {
       method: 'POST',
       headers: {
         'content-type': file.type || 'application/octet-stream',
@@ -1223,7 +1553,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     audioBlocked: false,
     toast: null,
     realtime: 'connecting', // live | reconnecting | polling | down
-    view: 'alarms', // alarms | clocks
+    view: 'alarms', // 兼容旧代码；单页版不再使用
     worldZones: [],
     clockHour12: false,
     clockSeconds: true,
@@ -1231,9 +1561,19 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     cityPickerOpen: false,
     backgroundOpen: false,
     backgroundUploading: false,
+    timerCardEditor: null, // { card: object|null }
+    reminders: [],
+    cardFilter: 'all',
+    cardSize: 'm',
+    cardOrder: [],
+    draggingKey: null,
+    suppressClickUntil: 0,
+    newMenuOpen: false,
     skew: 0,
   }
   Object.assign(ui, readWorldPrefs())
+  Object.assign(ui, readCardViewPrefs())
+  ui.cardOrder = readCardOrder()
   localBackgroundViews = readLocalBackgroundViews()
 
   function emit(patch) {
@@ -1262,6 +1602,25 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   /** 0.3.0 才有的 Host 能力（背景端点 + 跨时区调度）；旧 Host 先禁用，避免按错时区建闹钟。 */
   function hostSupportsZones() {
     return ui.data !== null && ui.data !== undefined && ui.data.background !== undefined
+  }
+
+  /** 0.4.0 才有的倒计时；旧 Host 不显示这个页签。 */
+  function hostSupportsTimers() {
+    return ui.data !== null && ui.data !== undefined && Array.isArray(ui.data.timers)
+  }
+
+  /** 0.5.0 才有的倒计时卡片。 */
+  function hostSupportsTimerCards() {
+    return ui.data !== null && ui.data !== undefined
+      && ui.data.capabilities !== undefined && ui.data.capabilities !== null
+      && ui.data.capabilities.timerCards === true
+  }
+
+  /** 0.5.0 才有的提前提醒。 */
+  function hostSupportsReminders() {
+    return ui.data !== null && ui.data !== undefined
+      && ui.data.capabilities !== undefined && ui.data.capabilities !== null
+      && ui.data.capabilities.reminders === true
   }
 
   // 共享的 1 秒时钟 ticker：只有订阅了 useNow 的组件每秒重渲染，
@@ -1309,7 +1668,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   }
 
   function setView(view) {
-    ui.view = view === 'clocks' ? 'clocks' : 'alarms'
+    ui.view = view === 'clocks' ? 'clocks' : (view === 'timer' ? 'timer' : 'alarms')
     ui.cityPickerOpen = false
     emit()
   }
@@ -1317,6 +1676,52 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   function setClockPref(patch) {
     Object.assign(ui, patch)
     saveWorldPrefs()
+    emit()
+  }
+
+  function setCardFilter(filter) {
+    if (!CARD_FILTERS.some(([value]) => value === filter)) return
+    ui.cardFilter = filter
+    saveCardViewPrefs()
+    emit()
+  }
+
+  function setCardSize(size) {
+    if (!CARD_SIZES.some(([value]) => value === size)) return
+    ui.cardSize = size
+    saveCardViewPrefs()
+    emit()
+  }
+
+  function toggleNewMenu() {
+    ui.newMenuOpen = !ui.newMenuOpen
+    emit()
+  }
+
+  /** 把当前卡片 key 合并进手动顺序：未知的新卡片追加到末尾。 */
+  function cardOrderFor(keys) {
+    const order = []
+    for (const key of ui.cardOrder) {
+      if (keys.includes(key) && !order.includes(key)) order.push(key)
+    }
+    for (const key of keys) {
+      if (!order.includes(key)) order.push(key)
+    }
+    return order
+  }
+
+  function moveCard(sourceKey, targetKey, keys) {
+    if (sourceKey === targetKey) return
+    if (!keys.includes(sourceKey) || !keys.includes(targetKey)) return
+    const order = cardOrderFor(keys)
+    const from = order.indexOf(sourceKey)
+    const to = order.indexOf(targetKey)
+    if (from === -1 || to === -1) return
+    order.splice(from, 1)
+    // 向下拖时放到目标之后，向上拖时放到目标之前，符合“跟手”的直觉。
+    order.splice(to, 0, sourceKey)
+    ui.cardOrder = order
+    saveCardOrder()
     emit()
   }
 
@@ -1399,6 +1804,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         ui.settingsOpen = false
         ui.cityPickerOpen = false
         ui.backgroundOpen = false
+        ui.timerCardEditor = null
       }
       playRing(ring)
       return
@@ -1451,6 +1857,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   }
 
   function actSnooze(minutes) {
+    const wasTimer = ui.ringing !== null && ui.ringing !== undefined && ui.ringing.kind === 'timer'
     stopPreview()
     stopAudio()
     activeRingId = null
@@ -1459,7 +1866,9 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     emit()
     rpc('/snooze', { minutes }).then((data) => {
       const d = new Date(data.until)
-      toast('已贪睡，' + hm(d.getTime()) + ' 再响')
+      toast(wasTimer
+        ? '已重新倒计时 ' + minutes + ' 分钟，' + hm(d.getTime()) + ' 再响'
+        : '已贪睡，' + hm(d.getTime()) + ' 再响')
     }).catch((error) => {
       toast(error.message, 'error')
       refreshState()
@@ -1484,6 +1893,97 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     }
   }
 
+  /** 倒计时操作统一入口；成功后 Host 会回快照，rpc 里已经应用。 */
+  async function timerAction(action, body, okText) {
+    try {
+      const data = await rpc('/timer', Object.assign({}, body || {}, { action }))
+      if (okText !== undefined && okText !== '') toast(okText)
+      return data
+    } catch (error) {
+      toast(error?.message || String(error), 'error')
+      return null
+    }
+  }
+
+  async function saveTimerCard(body) {
+    return rpc('/timer-cards', body)
+  }
+
+  async function deleteTimerCard(id) {
+    return rpc('/timer-cards/delete', { id })
+  }
+
+  async function startTimerCard(card) {
+    return timerAction('start', { cardId: card.id }, '已开始「' + card.label + '」')
+  }
+
+  // -------------------------------------------------------------------------
+  // 提前提醒（浮层 + 通知 + 短提示音）
+  // -------------------------------------------------------------------------
+
+  const reminderTimers = new Map()
+
+  function dismissReminder(id) {
+    const timer = reminderTimers.get(id)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      reminderTimers.delete(id)
+    }
+    const next = ui.reminders.filter((item) => item.id !== id)
+    if (next.length !== ui.reminders.length) {
+      ui.reminders = next
+      emit()
+    }
+  }
+
+  function pushReminder(remind) {
+    if (remind === null || typeof remind !== 'object') return
+    const id = String(remind.id || ('rm-' + Date.now().toString(36)))
+    if (ui.reminders.some((item) => item.id === id)) return
+    const item = Object.assign({}, remind, { id, at: Date.now() })
+    ui.reminders = ui.reminders.concat([item]).slice(-4)
+    emit()
+    playReminderCue(item.sound)
+    notifyReminder(item)
+    const timer = setTimeout(() => dismissReminder(id), 60000)
+    reminderTimers.set(id, timer)
+  }
+
+  function playReminderCue(sound) {
+    if (typeof Audio === 'undefined') return
+    try {
+      if (cueAudio === null) cueAudio = new Audio()
+      if (cueTimer !== 0) {
+        clearTimeout(cueTimer)
+        cueTimer = 0
+      }
+      try { cueAudio.pause() } catch { /* 忽略 */ }
+      cueAudio.loop = false
+      cueAudio.src = soundSrc(sound || { kind: 'builtin', id: 'chime' })
+      cueAudio.volume = clamp(Number(ui.data?.settings?.volume ?? 0.8) * 0.7, 0, 1)
+      cueAudio.currentTime = 0
+      const attempt = cueAudio.play()
+      if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {})
+      cueTimer = setTimeout(() => {
+        cueTimer = 0
+        try { cueAudio.pause() } catch { /* 忽略 */ }
+      }, 2500)
+    } catch { /* 提示音失败不影响浮层 */ }
+  }
+
+  function notifyReminder(remind) {
+    if (typeof Notification === 'undefined') return
+    if (Notification.permission !== 'granted') return
+    try {
+      const n = new Notification('还有 ' + remind.minutes + ' 分钟：' + remind.label, {
+        body: hm(remind.fireAt) + ' · DSH ' + (remind.kind === 'timer' ? '倒计时' : '闹钟') + '提醒',
+        tag: 'dsh-alarm-remind-' + remind.id,
+        silent: true,
+      })
+      n.onclick = () => { try { window.focus() } catch { /* 忽略 */ } }
+    } catch { /* 通知不可用不影响提醒浮层 */ }
+  }
+
   // -------------------------------------------------------------------------
   // SSE：Host 是唯一真相，事件只是「现在该做什么」的推送
   // -------------------------------------------------------------------------
@@ -1497,6 +1997,10 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     if (payload === null || typeof payload !== 'object') return
     if (payload.type === 'state' && payload.state) {
       applySnapshot(payload.state)
+      return
+    }
+    if (payload.type === 'remind' && payload.remind) {
+      pushReminder(payload.remind)
       return
     }
     if (payload.type === 'ring' && payload.ringing) {
@@ -1527,17 +2031,26 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     }
   }
 
+  /**
+   * 兜底轮询只允许存在一条：startRealtime() 会因为 SSE 断线被反复调用，
+   * 每次直接 setInterval 都会把上一条的 id 覆盖掉——旧定时器没人清，永远活着。
+   */
+  function startPolling(intervalMs) {
+    if (pollTimer !== 0) clearInterval(pollTimer)
+    pollTimer = setInterval(refreshState, intervalMs)
+  }
+
   function startRealtime() {
     if (typeof EventSource === 'undefined') {
       ui.realtime = 'polling'
-      pollTimer = setInterval(refreshState, 5000)
+      startPolling(5000)
       return
     }
     try {
       source = new EventSource(API + '/events')
     } catch {
       ui.realtime = 'polling'
-      pollTimer = setInterval(refreshState, 5000)
+      startPolling(5000)
       return
     }
     source.onopen = () => {
@@ -1565,7 +2078,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       }, 3000)
     }
     // 兜底轮询：SSE 正常时也每 15 秒对一次表，SSE 断线时最多晚 15 秒响铃。
-    pollTimer = setInterval(refreshState, 15000)
+    startPolling(15000)
   }
 
   function startEngine() {
@@ -1584,6 +2097,18 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
               background: Object.assign({}, ui.data.background, { view: backgroundViewOf(ui.data.background) }),
             })
           }
+          emit()
+          return
+        }
+        if (event.key === CARD_VIEW_KEY) {
+          const prefs = readCardViewPrefs()
+          ui.cardFilter = prefs.cardFilter
+          ui.cardSize = prefs.cardSize
+          emit()
+          return
+        }
+        if (event.key === CARD_ORDER_KEY) {
+          ui.cardOrder = readCardOrder()
           emit()
           return
         }
@@ -1687,6 +2212,14 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     return svg(size,
       React.createElement('circle', { cx: 12, cy: 12, r: 8.5 }),
       React.createElement('path', { d: 'M12 7.2V12l3.2 2' }))
+  }
+
+  function IconTimer({ size = 16 }) {
+    return svg(size,
+      React.createElement('circle', { cx: 12, cy: 13.5, r: 7.5 }),
+      React.createElement('path', { d: 'M12 9.8v3.8l2.6 1.6' }),
+      React.createElement('path', { d: 'M9.2 2.4h5.6' }),
+      React.createElement('path', { d: 'M12 2.4v3.2' }))
   }
 
   function IconEdit({ size = 16 }) {
@@ -1823,6 +2356,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         followGlobal: alarm.volume === null || alarm.volume === undefined,
         volume: alarm.volume === null || alarm.volume === undefined ? settings.volume : alarm.volume,
         snoozeMinutes: alarm.snoozeMinutes || settings.snoozeMinutes,
+        ...remindDraftOf(alarm.remindBeforeMinutes),
       }
     }
     return {
@@ -1839,6 +2373,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       followGlobal: true,
       volume: settings.volume,
       snoozeMinutes: settings.snoozeMinutes,
+      ...remindDraftOf(0),
     }
   }
 
@@ -1865,6 +2400,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     const zonePartsNow = validZone ? zoneParts(actualZone, now) : null
     const zoneClock = zonePartsNow === null ? null : formatClock(zonePartsNow, ui.clockHour12, false)
     const zoneGroups = zoneSelectGroups()
+    const remindMinutes = draftRemindMinutes(draft)
 
     function onRepeat(next) {
       patch({ repeat: next })
@@ -1918,6 +2454,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
           sound: { kind: draft.soundKind, id: draft.soundId },
           volume: draft.followGlobal ? null : clamp(Number(draft.volume), 0, 1),
           snoozeMinutes: draft.snoozeMinutes,
+          remindBeforeMinutes: hostSupportsReminders() ? remindMinutes : undefined,
         }
         if (body.id === undefined) delete body.id
         await rpc('/alarms', body)
@@ -2138,6 +2675,33 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
           value: draft.snoozeMinutes,
           onChange: (event) => patch({ snoozeMinutes: Number(event.target.value) }),
         }, SNOOZE_CHOICES.map((m) => React.createElement('option', { key: 's' + m, value: m }, m + ' 分钟')))),
+
+      hostSupportsReminders() ? React.createElement('div', { className: 'ac-field' },
+        React.createElement('span', { className: 'ac-fieldLabel' }, '提前提醒'),
+        React.createElement('select', {
+          className: 'ac-select',
+          value: draft.remindPreset,
+          onChange: (event) => {
+            const value = event.target.value
+            patch(value === 'custom'
+              ? { remindPreset: 'custom', remindCustom: draft.remindCustom || '5' }
+              : { remindPreset: value, remindCustom: '' })
+          },
+          'aria-label': '提前提醒',
+        },
+          TIMER_REMIND_CHOICES.map((minutes) => React.createElement('option', { key: 'r' + minutes, value: String(minutes) }, minutes === 0 ? '关闭' : minutes + ' 分钟')),
+          React.createElement('option', { value: 'custom' }, '自定义…')),
+        draft.remindPreset === 'custom' ? React.createElement('input', {
+          className: 'ac-input',
+          type: 'number',
+          min: 1,
+          max: 1440,
+          placeholder: '提前多少分钟',
+          value: draft.remindCustom,
+          onChange: (event) => patch({ remindCustom: event.target.value }),
+          'aria-label': '自定义提前分钟数',
+        }) : null,
+        React.createElement('div', { className: 'ac-hint' }, '到点前先弹一条提醒（浮层 + 系统通知 + 短提示音），不占用响铃层。')) : null,
 
       error === '' ? null : React.createElement('div', { className: 'ac-errorText' }, error),
 
@@ -2570,7 +3134,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     if (ring === null) return null
 
     const alarm = ring.alarmId === null ? null : (data?.alarms || []).find((a) => a.id === ring.alarmId)
-    const snoozeMinutes = alarm?.snoozeMinutes || settings.snoozeMinutes || 5
+    const isTimer = ring.kind === 'timer'
+    const snoozeMinutes = (isTimer ? null : (alarm?.snoozeMinutes || settings.snoozeMinutes)) || settings.snoozeMinutes || 5
     const quiet = ring.quiet === true
 
     return React.createElement('div', { className: 'ac-ringScrim' },
@@ -2578,28 +3143,30 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         className: 'ac-ringCard',
         role: 'alertdialog',
         'aria-modal': 'true',
-        'aria-label': '闹钟响铃：' + ring.label,
+        'aria-label': (isTimer ? '倒计时结束：' : '闹钟响铃：') + ring.label,
       },
         React.createElement('div', { className: 'ac-ringBell', 'data-quiet': quiet ? 'true' : 'false' },
           quiet ? null : React.createElement('span', { className: 'ac-ringPulse' }),
           quiet ? null : React.createElement('span', { className: 'ac-ringPulse', 'data-delay': '1' }),
           quiet ? null : React.createElement('span', { className: 'ac-ringPulse', 'data-delay': '2' }),
-          React.createElement(IconBell, { size: 36, filled: true })),
-        React.createElement('div', { className: 'ac-ringTitle' }, ring.isTest === true ? '测试响铃' : '闹钟'),
+          isTimer ? React.createElement(IconTimer, { size: 36 }) : React.createElement(IconBell, { size: 36, filled: true })),
+        React.createElement('div', { className: 'ac-ringTitle' }, isTimer ? '倒计时' : (ring.isTest === true ? '测试响铃' : '闹钟')),
         React.createElement('div', { className: 'ac-ringClock' }, hms(now)),
         React.createElement('div', { className: 'ac-ringLabel' }, ring.label),
         React.createElement('div', { className: 'ac-ringMeta' },
-          ring.isTest === true
-            ? '这是一次测试，不会影响你的闹钟'
-            : (ring.zone !== undefined && ring.zone !== null && ring.zone !== 'local' && isValidZone(ring.zone) ? cityInfo(ring.zone).name + '时间 · ' : '')
-              + (ring.round > 1 ? '第 ' + ring.round + ' 次响铃 · ' : '') + '贪睡 ' + snoozeMinutes + ' 分钟'),
+          isTimer
+            ? '倒计时结束' + (ring.round > 1 ? ' · 第 ' + ring.round + ' 轮' : '') + ' · 再来 ' + snoozeMinutes + ' 分钟'
+            : ring.isTest === true
+              ? '这是一次测试，不会影响你的闹钟'
+              : (ring.zone !== undefined && ring.zone !== null && ring.zone !== 'local' && isValidZone(ring.zone) ? cityInfo(ring.zone).name + '时间 · ' : '')
+                + (ring.round > 1 ? '第 ' + ring.round + ' 次响铃 · ' : '') + '贪睡 ' + snoozeMinutes + ' 分钟'),
         ui.audioBlocked
           ? React.createElement('div', { className: 'ac-ringNotice', 'data-kind': 'error' },
             '浏览器拦住了自动播放。',
             React.createElement('button', { type: 'button', onClick: resumeRingAudio }, '点此恢复声音'))
           : quiet
             ? React.createElement('div', { className: 'ac-ringNotice' },
-              '已自动静音（超过设置时长），闹钟仍在等待你处理。')
+              '已自动静音（超过设置时长），' + (isTimer ? '倒计时' : '闹钟') + '仍在等待你处理。')
             : null,
         React.createElement('div', { className: 'ac-ringActions' },
           ring.isTest === true ? null : React.createElement('button', {
@@ -2607,18 +3174,51 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
             className: 'ac-ringBtn',
             'data-kind': 'snooze',
             onClick: () => actSnooze(snoozeMinutes),
-          }, React.createElement(IconSnooze, { size: 17 }), '贪睡 ' + snoozeMinutes + ' 分钟'),
+          }, React.createElement(IconSnooze, { size: 17 }), isTimer ? '再来 ' + snoozeMinutes + ' 分钟' : '贪睡 ' + snoozeMinutes + ' 分钟'),
           React.createElement('button', {
             type: 'button',
             className: 'ac-ringBtn',
             'data-kind': 'dismiss',
             autoFocus: true,
             onClick: actDismiss,
-          }, React.createElement(IconCheck, { size: 18 }), '关闭闹钟')),
+          }, React.createElement(IconCheck, { size: 18 }), isTimer ? '关闭响铃' : '关闭闹钟')),
         React.createElement('div', { className: 'ac-ringHint' },
           React.createElement('span', { className: 'ac-kbd' }, 'Esc'),
           ' 关闭',
-          ring.isTest === true ? null : React.createElement('span', null, ' · ', React.createElement('span', { className: 'ac-kbd' }, 'S'), ' 贪睡'))))
+          ring.isTest === true ? null : React.createElement('span', null, ' · ', React.createElement('span', { className: 'ac-kbd' }, 'S'), isTimer ? ' 再倒计时' : ' 贪睡'))))
+  }
+
+  // -------------------------------------------------------------------------
+  // 提前提醒浮层（全局，不阻塞）
+  // -------------------------------------------------------------------------
+
+  function ReminderHost() {
+    useStore()
+    const reminders = ui.reminders
+    if (reminders.length === 0) return null
+    return React.createElement('div', {
+      className: 'ac-reminders',
+      role: 'region',
+      'aria-label': '提前提醒',
+    },
+      reminders.map((remind) => React.createElement('div', {
+        key: remind.id,
+        className: 'ac-reminder',
+        role: 'status',
+      },
+        React.createElement('div', { className: 'ac-reminderIcon' },
+          remind.kind === 'timer' ? React.createElement(IconTimer, { size: 17 }) : React.createElement(IconBell, { size: 17, filled: true })),
+        React.createElement('div', { className: 'ac-reminderMain' },
+          React.createElement('div', { className: 'ac-reminderTitle' }, '还有 ' + remind.minutes + ' 分钟：' + remind.label),
+          React.createElement('div', { className: 'ac-reminderMeta' },
+            hm(remind.fireAt) + ' · ' + (remind.kind === 'timer' ? '倒计时' : '闹钟') + ' · 提前 ' + remind.minutes + ' 分钟')),
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-iconBtn ac-reminderClose',
+          title: '关闭提醒',
+          'aria-label': '关闭提醒 ' + remind.label,
+          onClick: () => dismissReminder(remind.id),
+        }, React.createElement(IconClose, { size: 14 })))))
   }
 
   // -------------------------------------------------------------------------
@@ -2885,6 +3485,496 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         }, '完成'))))
   }
 
+  // -------------------------------------------------------------------------
+  // 倒计时卡片
+  // -------------------------------------------------------------------------
+
+  function remindDraftOf(minutes) {
+    const value = Math.round(clamp(Number(minutes) || 0, 0, 1440))
+    if (TIMER_REMIND_CHOICES.includes(value)) return { remindPreset: String(value), remindCustom: '' }
+    return { remindPreset: 'custom', remindCustom: String(value) }
+  }
+
+  function draftRemindMinutes(draft) {
+    if (draft.remindPreset !== 'custom') return Math.round(clamp(Number(draft.remindPreset) || 0, 0, 1440))
+    return Math.round(clamp(Number(draft.remindCustom) || 0, 0, 1440))
+  }
+
+  function makeTimerCardDraft(card) {
+    if (card) {
+      return {
+        id: card.id,
+        label: card.label || '',
+        minutes: Math.max(0, Math.floor(Number(card.totalMs) / 60000)),
+        seconds: Math.max(0, Math.round((Number(card.totalMs) % 60000) / 1000)),
+        soundKind: card.sound?.kind || 'builtin',
+        soundId: card.sound?.id || 'chime',
+        ...remindDraftOf(card.remindBeforeMinutes),
+      }
+    }
+    return {
+      id: null,
+      label: '',
+      minutes: 25,
+      seconds: 0,
+      soundKind: 'builtin',
+      soundId: 'chime',
+      ...remindDraftOf(0),
+    }
+  }
+
+  function ActiveTimerCard({ timer, now, size = 'm', dragKey = '', dragProps = null }) {
+    const background = timer.background || DEFAULT_BACKGROUND
+    const remaining = timerRemaining(timer, now)
+    const total = Number(timer.totalMs) > 0 ? Number(timer.totalMs) : 1000
+    const fired = timer.fired === true
+    const paused = timer.paused === true
+    const progress = fired ? 0 : clamp(remaining / total, 0, 1)
+    const endText = paused || fired || !Number.isFinite(timer.endAt)
+      ? ''
+      : '预计 ' + hm(timer.endAt) + ' 结束'
+    return React.createElement('div', {
+      className: 'ac-timerCard',
+      'data-size': size,
+      'data-paused': paused ? 'true' : 'false',
+      'data-firing': fired ? 'true' : 'false',
+      'data-dragging': ui.draggingKey === dragKey ? 'true' : 'false',
+      draggable: true,
+      'aria-label': timer.label + ' 倒计时 ' + durationClock(remaining),
+      onDragStart: (event) => { if (dragProps) dragProps.onDragStart(event, dragKey) },
+      onDragOver: (event) => { if (dragProps) dragProps.onDragOver(event) },
+      onDrop: (event) => { if (dragProps) dragProps.onDrop(event, dragKey) },
+      onDragEnd: () => { if (dragProps) dragProps.onDragEnd() },
+    },
+      React.createElement(BackgroundLayer, { background }),
+      React.createElement('span', { className: 'ac-timerCardShade' }),
+      React.createElement('div', { className: 'ac-timerCardInner' },
+        React.createElement('div', { className: 'ac-timerCardTop' },
+          React.createElement('span', {
+            className: 'ac-dragHandle',
+            title: '拖动排序',
+            'aria-hidden': 'true',
+            draggable: true,
+          }, '⠿'),
+          React.createElement('div', { className: 'ac-timerCardLabel' },
+            timer.label,
+            fired ? React.createElement('span', { className: 'ac-badge' }, '响铃中')
+              : paused ? React.createElement('span', { className: 'ac-badge' }, '已暂停')
+                : React.createElement('span', { className: 'ac-badge' }, '运行中'),
+            timer.remindBeforeMinutes > 0
+              ? React.createElement('span', { className: 'ac-badge' }, '提前 ' + timer.remindBeforeMinutes + ' 分钟')
+              : null)),
+        React.createElement('div', { className: 'ac-timerCardTime' }, durationClock(remaining)),
+        React.createElement('div', { className: 'ac-timerCardMeta' },
+          durationShort(total) + (endText === '' ? '' : ' · ' + endText)),
+        React.createElement('span', { className: 'ac-timerBar' },
+          React.createElement('span', { className: 'ac-timerBarFill', style: { width: (progress * 100).toFixed(1) + '%' } })),
+        fired ? null : React.createElement('div', { className: 'ac-timerCardActions' },
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            onClick: () => timerAction(paused ? 'resume' : 'pause', { id: timer.id }, paused ? '已继续倒计时' : '已暂停倒计时'),
+          }, paused ? React.createElement(IconPlay, { size: 12 }) : React.createElement(IconPause, { size: 12 }), paused ? '继续' : '暂停'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            onClick: () => timerAction('extend', { id: timer.id, minutes: 1 }, '已加 1 分钟'),
+          }, '+1 分钟'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost ac-danger',
+            onClick: () => timerAction('cancel', { id: timer.id }, '已取消倒计时'),
+          }, '取消'))))
+  }
+
+  function TimerCardTile({ card, onStart, onEdit, size = 'm', dragKey = '', dragProps = null }) {
+    const background = card.background || DEFAULT_BACKGROUND
+    return React.createElement('div', {
+      className: 'ac-timerTile',
+      'data-size': size,
+      'data-dragging': ui.draggingKey === dragKey ? 'true' : 'false',
+      role: 'button',
+      tabIndex: 0,
+      draggable: true,
+      title: '点击开始「' + card.label + '」',
+      'aria-label': '开始倒计时：' + card.label + '，' + durationShort(card.totalMs),
+      onClick: () => { if (ui.draggingKey !== null || Date.now() < ui.suppressClickUntil) return; onStart() },
+      onKeyDown: (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onStart()
+        }
+      },
+      onDragStart: (event) => { if (dragProps) dragProps.onDragStart(event, dragKey) },
+      onDragOver: (event) => { if (dragProps) dragProps.onDragOver(event) },
+      onDrop: (event) => { if (dragProps) dragProps.onDrop(event, dragKey) },
+      onDragEnd: () => { if (dragProps) dragProps.onDragEnd() },
+    },
+      React.createElement(BackgroundLayer, { background }),
+      React.createElement('span', { className: 'ac-timerTileShade' }),
+      React.createElement('span', { className: 'ac-timerTilePlay' }, React.createElement(IconPlay, { size: 24 })),
+      React.createElement('div', { className: 'ac-timerTileInner' },
+        React.createElement('div', { className: 'ac-timerTileTop' },
+          React.createElement('span', {
+            className: 'ac-dragHandle',
+            title: '拖动排序',
+            'aria-hidden': 'true',
+            draggable: true,
+          }, '⠿'),
+          React.createElement('div', { className: 'ac-timerTileLabel' }, card.label),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-timerTileEdit',
+            title: '编辑卡片',
+            'aria-label': '编辑卡片 ' + card.label,
+            onClick: (event) => { event.stopPropagation(); onEdit() },
+            onKeyDown: (event) => event.stopPropagation(),
+          }, React.createElement(IconEdit, { size: 14 }))),
+        React.createElement('div', { className: 'ac-timerTileBottom' },
+          React.createElement('div', { className: 'ac-timerTileTime' }, durationClock(card.totalMs)),
+          React.createElement('div', { className: 'ac-timerTileMeta' },
+            React.createElement('span', null, durationShort(card.totalMs)),
+            card.remindBeforeMinutes > 0
+              ? React.createElement('span', { className: 'ac-timerTileBadge' }, '提前 ' + card.remindBeforeMinutes + ' 分钟')
+              : null,
+            React.createElement('span', { className: 'ac-timerTileBadge' },
+              React.createElement(IconMusic, { size: 10 }), ' ' + (card.sound?.name || '铃声'))))))
+  }
+
+  function TimerCardEditor({ card }) {
+    useStore()
+    const data = ui.data
+    const editing = card !== null
+    const [draft, setDraft] = React.useState(() => makeTimerCardDraft(card))
+    const [saving, setSaving] = React.useState(false)
+    const [error, setError] = React.useState('')
+    const [confirmDelete, setConfirmDelete] = React.useState(false)
+    const [uploadingSound, setUploadingSound] = React.useState(false)
+    const soundRef = React.useRef(null)
+    const patch = (next) => setDraft((current) => Object.assign({}, current, next))
+    const totalSeconds = Math.max(0, Number(draft.minutes) * 60 + Number(draft.seconds))
+    const previewClock = totalSeconds >= 1 ? durationClock(totalSeconds * 1000) : '--:--'
+    const soundList = soundOptions(data?.sounds, data?.builtins)
+    const soundGroups = []
+    for (const option of soundList) {
+      let group = soundGroups.find((item) => item.name === option.group)
+      if (group === undefined) {
+        group = { name: option.group, options: [] }
+        soundGroups.push(group)
+      }
+      group.options.push(option)
+    }
+    const draftFile = (data?.sounds || []).find((sound) => sound.id === draft.soundId)
+    const draftSound = draft.soundKind === 'file'
+      ? { kind: 'file', id: draft.soundId, name: draftFile?.name, url: draftFile?.url }
+      : { kind: 'builtin', id: draft.soundId }
+    const remindMinutes = draftRemindMinutes(draft)
+
+    React.useEffect(() => {
+      const onKey = (event) => {
+        if (event.key !== 'Escape') return
+        if (ui.ringing !== null) return
+        event.preventDefault()
+        ui.timerCardEditor = null
+        emit()
+      }
+      document.addEventListener('keydown', onKey)
+      return () => document.removeEventListener('keydown', onKey)
+    }, [])
+
+    async function onSoundFile(event) {
+      const file = event.target.files && event.target.files[0]
+      event.target.value = ''
+      if (!file) return
+      setUploadingSound(true)
+      try {
+        const result = await uploadSound(file)
+        const sound = (result.sounds || [])[result.sounds.length - 1]
+        if (sound) patch({ soundKind: 'file', soundId: sound.id })
+        toast('音频已上传')
+      } catch (err) {
+        toast(err?.message || String(err), 'error')
+      } finally {
+        setUploadingSound(false)
+      }
+    }
+
+    async function save() {
+      if (!(totalSeconds >= 1)) {
+        setError('倒计时至少 1 秒')
+        return
+      }
+      if (draft.soundKind === 'file' && !draftFile) {
+        setError('这个铃声文件不见了，请重新选择')
+        return
+      }
+      setSaving(true)
+      setError('')
+      try {
+        const body = {
+          id: draft.id || undefined,
+          label: draft.label.trim(),
+          minutes: Number(draft.minutes) || 0,
+          seconds: Number(draft.seconds) || 0,
+          sound: { kind: draft.soundKind, id: draft.soundId },
+          remindBeforeMinutes: remindMinutes,
+        }
+        if (body.id === undefined) delete body.id
+        await saveTimerCard(body)
+        ui.timerCardEditor = null
+        emit()
+        toast(editing ? '卡片已更新' : '卡片已创建')
+      } catch (err) {
+        setError(err?.message || String(err))
+      } finally {
+        setSaving(false)
+      }
+    }
+
+    async function remove() {
+      if (!editing) return
+      if (!confirmDelete) {
+        setConfirmDelete(true)
+        setTimeout(() => setConfirmDelete(false), 4000)
+        return
+      }
+      setSaving(true)
+      setError('')
+      try {
+        await deleteTimerCard(draft.id)
+        ui.timerCardEditor = null
+        emit()
+        toast('已删除卡片')
+      } catch (err) {
+        setError(err?.message || String(err))
+      } finally {
+        setSaving(false)
+      }
+    }
+
+    return React.createElement('div', {
+      className: 'ac-scrim',
+      onMouseDown: (event) => {
+        if (event.target === event.currentTarget) {
+          ui.timerCardEditor = null
+          emit()
+        }
+      },
+    }, React.createElement('div', {
+      className: 'ac-dialog ac-timerEditor',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': editing ? '编辑倒计时卡片' : '新建倒计时卡片',
+    },
+      React.createElement('div', { className: 'ac-dialogHead' },
+        React.createElement('div', null,
+          React.createElement('div', { className: 'ac-dialogTitle' }, editing ? '编辑倒计时卡片' : '新建倒计时卡片'),
+          React.createElement('div', { className: 'ac-dialogSub' }, '卡片是可复用的：点一次就开始，改这里只影响以后启动的实例。')),
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-iconBtn ac-dialogClose',
+          title: '关闭',
+          'aria-label': '关闭',
+          onClick: () => { ui.timerCardEditor = null; emit() },
+        }, React.createElement(IconClose, { size: 16 }))),
+
+      React.createElement('div', { className: 'ac-field' },
+        React.createElement('label', { className: 'ac-fieldLabel' }, '名称 / 事项'),
+        React.createElement('input', {
+          className: 'ac-input',
+          type: 'text',
+          maxLength: 80,
+          placeholder: '番茄钟 / 泡面 / 午休',
+          value: draft.label,
+          autoFocus: true,
+          onChange: (event) => patch({ label: event.target.value }),
+        })),
+
+      React.createElement('div', { className: 'ac-field' },
+        React.createElement('span', { className: 'ac-fieldLabel' }, '时长 · ' + previewClock),
+        React.createElement('div', { className: 'ac-chips' },
+          TIMER_PRESETS.map((preset) => React.createElement('button', {
+            key: 'p' + preset,
+            type: 'button',
+            className: 'ac-chip',
+            'data-active': Number(draft.minutes) === preset && Number(draft.seconds) === 0 ? 'true' : 'false',
+            onClick: () => patch({ minutes: preset, seconds: 0 }),
+          }, preset + ' 分钟'))),
+        React.createElement('div', { className: 'ac-row2', style: { marginTop: 2 } },
+          React.createElement('div', { className: 'ac-field' },
+            React.createElement('label', { className: 'ac-fieldLabel' }, '分钟'),
+            React.createElement('input', {
+              className: 'ac-input ac-timerNum',
+              type: 'number',
+              min: 0,
+              max: 1440,
+              value: draft.minutes,
+              onChange: (event) => patch({ minutes: Number(event.target.value) || 0 }),
+            })),
+          React.createElement('div', { className: 'ac-field' },
+            React.createElement('label', { className: 'ac-fieldLabel' }, '秒'),
+            React.createElement('input', {
+              className: 'ac-input ac-timerNum',
+              type: 'number',
+              min: 0,
+              max: 59,
+              value: draft.seconds,
+              onChange: (event) => patch({ seconds: Number(event.target.value) || 0 }),
+            })))),
+
+      hostSupportsReminders() ? React.createElement('div', { className: 'ac-field' },
+        React.createElement('span', { className: 'ac-fieldLabel' }, '提前提醒'),
+        React.createElement('select', {
+          className: 'ac-select',
+          value: draft.remindPreset,
+          onChange: (event) => {
+            const value = event.target.value
+            patch(value === 'custom'
+              ? { remindPreset: 'custom', remindCustom: draft.remindCustom || '5' }
+              : { remindPreset: value, remindCustom: '' })
+          },
+          'aria-label': '卡片提前提醒',
+        },
+          TIMER_REMIND_CHOICES.map((minutes) => React.createElement('option', { key: 'r' + minutes, value: String(minutes) }, minutes === 0 ? '关闭' : minutes + ' 分钟')),
+          React.createElement('option', { value: 'custom' }, '自定义…')),
+        draft.remindPreset === 'custom' ? React.createElement('input', {
+          className: 'ac-input',
+          type: 'number',
+          min: 1,
+          max: 1440,
+          placeholder: '提前多少分钟',
+          value: draft.remindCustom,
+          onChange: (event) => patch({ remindCustom: event.target.value }),
+          'aria-label': '自定义提前分钟数',
+        }) : null,
+        React.createElement('div', { className: 'ac-hint' }, '到点前先弹一条提醒，不占用响铃层；默认关闭。')) : null,
+
+      React.createElement('div', { className: 'ac-field' },
+        React.createElement('span', { className: 'ac-fieldLabel' }, '铃声'),
+        React.createElement('div', { className: 'ac-soundPick' },
+          React.createElement('select', {
+            className: 'ac-select',
+            value: draft.soundKind + ':' + draft.soundId,
+            onChange: (event) => {
+              const parts = event.target.value.split(':')
+              patch({ soundKind: parts[0], soundId: parts.slice(1).join(':') })
+            },
+            'aria-label': '卡片铃声',
+          },
+            soundGroups.map((group) => React.createElement('optgroup', { key: group.name, label: group.name },
+              group.options.map((option) => React.createElement('option', { key: option.value, value: option.value }, option.label))))),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            onClick: () => previewSound(draftSound),
+            title: '试听这个铃声',
+          },
+            ui.previewing === soundKey(draftSound) ? React.createElement(IconStop, { size: 13 }) : React.createElement(IconPlay, { size: 13 }),
+            ui.previewing === soundKey(draftSound) ? '停止' : '试听')),
+        React.createElement('div', { className: 'ac-bgControlFoot' },
+          React.createElement('input', {
+            ref: soundRef,
+            type: 'file',
+            accept: 'audio/*',
+            style: { display: 'none' },
+            onChange: onSoundFile,
+          }),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            disabled: uploadingSound,
+            onClick: () => { if (soundRef.current) soundRef.current.click() },
+          }, uploadingSound ? React.createElement('span', { className: 'ac-spin' }) : React.createElement(IconUpload, { size: 13 }), '上传音频'),
+          React.createElement('span', { className: 'ac-hint' }, 'mp3 / wav / m4a / ogg / flac 等，最大 24MB。'))),
+
+      error === '' ? null : React.createElement('div', { className: 'ac-errorText' }, error),
+
+      React.createElement('div', { className: 'ac-dialogFoot' },
+        editing ? React.createElement('button', {
+          type: 'button',
+          className: 'ac-ghost ac-danger',
+          disabled: saving,
+          onClick: remove,
+        }, confirmDelete ? '再点一次确认删除' : '删除卡片') : null,
+        React.createElement('span', { className: 'ac-spacer' }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-ghost',
+          disabled: saving,
+          onClick: () => { ui.timerCardEditor = null; emit() },
+        }, '取消'),
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-primary',
+          disabled: saving,
+          onClick: save,
+        }, saving ? React.createElement('span', { className: 'ac-spin' }) : React.createElement(IconCheck, { size: 14 }), editing ? '保存卡片' : '创建卡片'))))
+  }
+
+  function TimerView() {
+    useStore()
+    const now = useNow()
+    const data = ui.data
+    const timers = Array.isArray(data?.timers) ? data.timers : []
+    const cards = Array.isArray(data?.timerCards) ? data.timerCards : []
+    const limit = data?.limits?.timers || 12
+    const cardLimit = data?.limits?.timerCards || 24
+    const supportsCards = hostSupportsTimerCards()
+
+    const openEditor = (card) => {
+      ui.timerCardEditor = { card: card || null }
+      emit()
+    }
+
+    const active = timers.length === 0
+      ? null
+      : React.createElement(React.Fragment, null,
+        React.createElement('div', { className: 'ac-sectionHead' },
+          React.createElement('span', { className: 'ac-sectionTitle' }, '进行中的倒计时'),
+          React.createElement('span', { className: 'ac-sectionHint' }, timers.length + ' / ' + limit + ' 个')),
+        React.createElement('div', { className: 'ac-timerGrid' },
+          timers.map((timer) => React.createElement(ActiveTimerCard, { key: timer.id, timer, now }))))
+
+    if (!supportsCards) {
+      return React.createElement(React.Fragment, null,
+        active,
+        React.createElement('div', { className: 'ac-empty' },
+          React.createElement(IconTimer, { size: 26 }),
+          React.createElement('div', { className: 'ac-emptyTitle' }, '倒计时卡片需要新版 Host'),
+          React.createElement('div', { className: 'ac-emptyHint' }, '重启 DSH 后即可使用卡片。')))
+    }
+
+    const head = React.createElement('div', { className: 'ac-sectionHead' },
+      React.createElement('span', { className: 'ac-sectionTitle' }, '倒计时卡片'),
+      React.createElement('span', { className: 'ac-sectionHint' }, cards.length === 0 ? '点卡片开始' : cards.length + ' / ' + cardLimit + ' 张'),
+      React.createElement('div', { className: 'ac-sectionActions' },
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-primary',
+          onClick: () => openEditor(null),
+        }, React.createElement(IconPlus, { size: 14 }), '新建卡片')))
+
+    const grid = cards.length === 0
+      ? React.createElement('div', { className: 'ac-empty' },
+        React.createElement(IconTimer, { size: 26 }),
+        React.createElement('div', { className: 'ac-emptyTitle' }, '还没有倒计时卡片'),
+        React.createElement('div', { className: 'ac-emptyHint' }, '把常用时长做成卡片：番茄钟、泡面、午休……点卡片就能开始。'),
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-primary',
+          onClick: () => openEditor(null),
+        }, React.createElement(IconPlus, { size: 14 }), '新建第一张卡片'))
+      : React.createElement('div', { className: 'ac-timerGrid' },
+        cards.map((card) => React.createElement(TimerCardTile, {
+          key: card.id,
+          card,
+          onStart: () => startTimerCard(card),
+          onEdit: () => openEditor(card),
+        })))
+
+    return React.createElement(React.Fragment, null, active, head, grid)
+  }
+
   function AlarmRow({ alarm, now }) {
     const ringing = ui.ringing !== null && ui.ringing.alarmId === alarm.id
     const zone = alarm.zone || 'local'
@@ -2931,6 +4021,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
           alarm.label,
           zone === 'local' ? null : React.createElement('span', { className: 'ac-badge' }, zoneInfo.name),
           alarm.snoozedUntil !== null && alarm.snoozedUntil !== undefined ? React.createElement('span', { className: 'ac-badge' }, '贪睡中') : null,
+          alarm.remindBeforeMinutes > 0 ? React.createElement('span', { className: 'ac-badge' }, '提前 ' + alarm.remindBeforeMinutes + ' 分钟') : null,
           alarm.missedAt !== null && alarm.missedAt !== undefined && !alarm.enabled ? React.createElement('span', { className: 'ac-badge', 'data-kind': 'warn' }, '已错过') : null,
           ringing ? React.createElement('span', { className: 'ac-badge' }, '响铃中') : null),
         React.createElement('div', { className: 'ac-rowMeta' }, meta)),
@@ -3044,12 +4135,12 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       className: 'ac-dialog',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': '闹钟背景',
+      'aria-label': '页面背景与图片素材',
     },
       React.createElement('div', { className: 'ac-dialogHead' },
         React.createElement('div', null,
-          React.createElement('div', { className: 'ac-dialogTitle' }, '闹钟背景'),
-          React.createElement('div', { className: 'ac-dialogSub' }, '只影响闹钟页的大字卡；可以选默认渐变，也可以上传自己的图片。')),
+          React.createElement('div', { className: 'ac-dialogTitle' }, '页面背景与图片素材'),
+          React.createElement('div', { className: 'ac-dialogSub' }, '管理已上传图片，并选择整个面板的页面背景；卡片使用统一的玻璃材质，不再单张配图。')),
         React.createElement('button', {
           type: 'button',
           className: 'ac-iconBtn ac-dialogClose',
@@ -3105,11 +4196,11 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         : React.createElement('div', { className: 'ac-hint' }, '默认渐变背景不需要调整取景；上传图片后可以调位置、缩放和完整显示。'),
 
       React.createElement('div', { className: 'ac-divider' }),
-      React.createElement('div', { className: 'ac-fieldLabel', style: { marginBottom: 8 } }, '默认背景'),
+      React.createElement('div', { className: 'ac-fieldLabel', style: { marginBottom: 8 } }, '内置渐变'),
       React.createElement('div', { className: 'ac-bgGrid' }, builtinTiles),
 
       React.createElement('div', { className: 'ac-divider' }),
-      React.createElement('div', { className: 'ac-fieldLabel', style: { marginBottom: 8 } }, '我的背景'),
+      React.createElement('div', { className: 'ac-fieldLabel', style: { marginBottom: 8 } }, '我的图片'),
       custom.length === 0
         ? React.createElement('div', { className: 'ac-hint' }, '还没有上传过背景图片。支持 jpg / png / webp / gif / avif，最大 12MB。')
         : React.createElement('div', { className: 'ac-bgGrid' }, customTiles),
@@ -3158,6 +4249,15 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       return best
     }, null)
 
+    const timers = Array.isArray(data?.timers) ? data.timers : []
+    const activeTimer = timers.reduce((best, timer) => {
+      if (timer.fired === true) return best
+      const remaining = timerRemaining(timer, now)
+      if (remaining <= 0) return best
+      if (best === null || remaining < timerRemaining(best, now)) return timer
+      return best
+    }, null)
+
     let nextPill = null
     if (next !== null) {
       const nextZone = next.zone || 'local'
@@ -3193,13 +4293,22 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
               React.createElement(IconBell, { size: 13 }),
               React.createElement('span', { className: 'ac-nextPill' }, nextPill),
               React.createElement('span', { className: 'ac-nextLabel' }, next.label),
-              React.createElement('span', null, remainingText(next.nextAt - now))))))
+              React.createElement('span', null, remainingText(next.nextAt - now))),
+          activeTimer === null ? null : React.createElement('div', { className: 'ac-next ac-timerPill' },
+            React.createElement(IconTimer, { size: 13 }),
+            React.createElement('span', { className: 'ac-nextPill' }, '倒计时 ' + durationClock(timerRemaining(activeTimer, now))),
+            React.createElement('span', { className: 'ac-nextLabel' }, activeTimer.label),
+            React.createElement('button', {
+              type: 'button',
+              className: 'ac-linkBtn',
+              onClick: () => setView('timer'),
+            }, activeTimer.paused === true ? '已暂停 · 查看' : '查看')))))
 
     const rows = alarms.length === 0
       ? React.createElement('div', { className: 'ac-empty' },
         React.createElement(IconBell, { size: 26 }),
         React.createElement('div', { className: 'ac-emptyTitle' }, '还没有闹钟'),
-        React.createElement('div', { className: 'ac-emptyHint' }, '点右上角「新建闹钟」，或者直接跟模型说「明早七点叫我」。'),
+        React.createElement('div', { className: 'ac-emptyHint' }, '点「新建闹钟」，或者直接跟模型说「明早七点叫我」。'),
         React.createElement('button', {
           type: 'button',
           className: 'ac-primary',
@@ -3211,8 +4320,443 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       hero,
       React.createElement('div', { className: 'ac-sectionHead' },
         React.createElement('span', { className: 'ac-sectionTitle' }, '我的闹钟'),
-        React.createElement('span', { className: 'ac-sectionHint' }, alarms.length + ' 个')),
+        React.createElement('span', { className: 'ac-sectionHint' }, alarms.length + ' 个'),
+        React.createElement('div', { className: 'ac-sectionActions' },
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-primary',
+            onClick: () => { ui.editor = { alarm: null }; emit() },
+          }, React.createElement(IconPlus, { size: 14 }), '新建闹钟'))),
       React.createElement('div', { className: 'ac-list' }, rows))
+  }
+
+  // -------------------------------------------------------------------------
+  // 单页：时钟区 + 统一卡片区
+  // -------------------------------------------------------------------------
+
+  function AlarmCard({ alarm, now, size = 'm', dragKey = '', dragProps = null }) {
+    const zone = alarm.zone || 'local'
+    const zoneInfo = cityInfo(zone)
+    const background = alarm.background || null
+    const ringing = ui.ringing !== null && ui.ringing.alarmId === alarm.id
+    let nextText = '已关闭'
+    if (alarm.missedAt !== null && alarm.missedAt !== undefined && !alarm.enabled) {
+      nextText = '已错过'
+    } else if (!alarm.enabled) {
+      nextText = '已关闭'
+    } else if (alarm.snoozedUntil !== null && alarm.snoozedUntil !== undefined) {
+      nextText = '贪睡中 · ' + hm(alarm.snoozedUntil) + ' 再响'
+    } else if (alarm.nextAt !== null && alarm.nextAt !== undefined) {
+      nextText = remainingText(alarm.nextAt - now)
+    }
+    const meta = [
+      alarm.repeatLabel,
+      zone === 'local' ? null : zoneInfo.name,
+      alarm.remindBeforeMinutes > 0 ? '提前 ' + alarm.remindBeforeMinutes + ' 分钟' : null,
+    ].filter(Boolean).join(' · ')
+
+    return React.createElement('div', {
+      className: 'ac-card ac-alarmCard',
+      'data-size': size,
+      'data-disabled': alarm.enabled ? 'false' : 'true',
+      'data-has-bg': background === null ? 'false' : 'true',
+      role: 'button',
+      tabIndex: 0,
+      draggable: true,
+      'data-dragging': ui.draggingKey === dragKey ? 'true' : 'false',
+      'aria-label': '闹钟 ' + alarm.time + ' ' + alarm.label + (alarm.enabled ? '' : '（已关闭）'),
+      onClick: () => { if (ui.draggingKey !== null || Date.now() < ui.suppressClickUntil) return; ui.editor = { alarm }; emit() },
+      onKeyDown: (event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          ui.editor = { alarm }
+          emit()
+        }
+      },
+      onDragStart: (event) => { if (dragProps) dragProps.onDragStart(event, dragKey) },
+      onDragOver: (event) => { if (dragProps) dragProps.onDragOver(event) },
+      onDrop: (event) => { if (dragProps) dragProps.onDrop(event, dragKey) },
+      onDragEnd: () => { if (dragProps) dragProps.onDragEnd() },
+    },
+      background === null ? null : React.createElement(BackgroundLayer, { background }),
+      React.createElement('span', { className: 'ac-cardShade', 'data-kind': background === null ? 'plain' : 'image' }),
+      React.createElement('div', { className: 'ac-cardInner' },
+        React.createElement('div', { className: 'ac-alarmTop' },
+          React.createElement('span', {
+            className: 'ac-dragHandle',
+            title: '拖动排序',
+            'aria-hidden': 'true',
+            draggable: true,
+          }, '⠿'),
+          React.createElement('div', { className: 'ac-alarmLabel' },
+            React.createElement(IconBell, { size: 14, filled: true }),
+            alarm.label,
+            zone === 'local' ? null : React.createElement('span', { className: 'ac-badge' }, zoneInfo.name),
+            ringing ? React.createElement('span', { className: 'ac-badge' }, '响铃中') : null),
+          React.createElement(Toggle, {
+            checked: alarm.enabled,
+            label: (alarm.enabled ? '关闭' : '开启') + '「' + alarm.label + '」',
+            onChange: (next) => toggleAlarm(alarm, next),
+          })),
+        React.createElement('div', { className: 'ac-alarmTime' }, alarm.time),
+        React.createElement('div', { className: 'ac-alarmMeta' }, meta),
+        React.createElement('div', { className: 'ac-alarmNext' },
+          React.createElement(IconClock, { size: 12 }),
+          React.createElement('span', null, nextText))))
+  }
+
+  function ClockSection() {
+    useStore()
+    const now = useNow()
+    const localParts = zoneParts('local', now)
+    const localInfo = cityInfo('local')
+    const localClock = formatClock(localParts, ui.clockHour12, ui.clockSeconds)
+    const zones = ui.worldZones
+
+    const zoneCards = zones.map((zone) => {
+      const info = cityInfo(zone)
+      const parts = zoneParts(zone, now)
+      const clock = formatClock(parts, ui.clockHour12, false)
+      return React.createElement('div', { key: zone, className: 'ac-clockZone' },
+        React.createElement('div', { className: 'ac-clockZoneCity' }, info.name),
+        React.createElement(ClockFace, {
+          now,
+          zone,
+          size: 76,
+          mini: true,
+          hour12: ui.clockHour12,
+          showSeconds: false,
+        }),
+        React.createElement('div', { className: 'ac-clockZoneTime' }, clock.main + (clock.suffix === '' ? '' : ' ' + clock.suffix)),
+        React.createElement('div', { className: 'ac-clockZoneDate' }, parts.m + ' 月 ' + parts.d + ' 日 · 周' + WEEK[parts.weekday]),
+        React.createElement('div', { className: 'ac-clockZoneGmt' }, offsetOf(zone, now)),
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-clockZoneRemove',
+          title: '移除 ' + info.title,
+          'aria-label': '移除 ' + info.title,
+          onClick: () => removeWorldClock(zone),
+        }, React.createElement(IconClose, { size: 11 })))
+    })
+
+    return React.createElement(React.Fragment, null,
+      React.createElement('div', { className: 'ac-sectionHead ac-clockHead' },
+        React.createElement('span', { className: 'ac-sectionTitle' }, '时钟'),
+        React.createElement('span', { className: 'ac-sectionHint' }, '本地大表盘 + 其他时区并排对比'),
+        React.createElement('div', { className: 'ac-sectionActions' },
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-chip',
+            'data-active': ui.clockHour12 ? 'false' : 'true',
+            'aria-pressed': ui.clockHour12 ? 'false' : 'true',
+            onClick: () => setClockPref({ clockHour12: false }),
+          }, '24H'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-chip',
+            'data-active': ui.clockHour12 ? 'true' : 'false',
+            'aria-pressed': ui.clockHour12 ? 'true' : 'false',
+            onClick: () => setClockPref({ clockHour12: true }),
+          }, '12H'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-chip',
+            'data-active': ui.clockSeconds ? 'true' : 'false',
+            'aria-pressed': ui.clockSeconds ? 'true' : 'false',
+            onClick: () => setClockPref({ clockSeconds: !ui.clockSeconds }),
+          }, '秒'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            onClick: openCityPicker,
+          }, React.createElement(IconPlus, { size: 13 }), '添加时区'))),
+      React.createElement('section', { className: 'ac-clockBoard' },
+        React.createElement('div', { className: 'ac-clockLocal' },
+          React.createElement('div', { className: 'ac-clockLocalDial' },
+            React.createElement(ClockFace, {
+              now,
+              zone: 'local',
+              size: 158,
+              hour12: ui.clockHour12,
+              showSeconds: ui.clockSeconds,
+            })),
+          React.createElement('div', { className: 'ac-clockLocalInfo' },
+            React.createElement('div', { className: 'ac-clockLocalCity' },
+              localInfo.title,
+              React.createElement('span', { className: 'ac-badge' }, '默认')),
+            React.createElement('div', { className: 'ac-clockLocalTime' },
+              React.createElement('span', { className: 'ac-clockLocalMain' }, localClock.main),
+              localClock.seconds !== '' ? React.createElement('span', { className: 'ac-clockLocalSeconds' }, localClock.seconds) : null,
+              localClock.suffix !== '' ? React.createElement('span', { className: 'ac-clockLocalSuffix' }, localClock.suffix) : null),
+            React.createElement('div', { className: 'ac-clockLocalDate' },
+              localParts.m + ' 月 ' + localParts.d + ' 日 · 周' + WEEK[localParts.weekday]),
+            React.createElement('div', { className: 'ac-clockLocalGmt' }, offsetOf('local', now) + ' · ' + LOCAL_ZONE))),
+        React.createElement('div', { className: 'ac-clockZones' },
+          zones.length === 0
+            ? React.createElement('button', {
+              type: 'button',
+              className: 'ac-clockEmpty',
+              onClick: openCityPicker,
+            },
+              React.createElement('span', { className: 'ac-clockAddPlus' }, '+'),
+              React.createElement('span', null, '添加时区，和本地并排对比'))
+            : React.createElement(React.Fragment, null,
+              zoneCards,
+              React.createElement('button', {
+                type: 'button',
+                className: 'ac-clockAdd',
+                onClick: openCityPicker,
+              },
+                React.createElement('span', { className: 'ac-clockAddPlus' }, '+'),
+                React.createElement('span', null, '添加时区'))))))
+  }
+
+  function HomeView() {
+    useStore()
+    const now = useNow()
+    const data = ui.data
+    const alarms = Array.isArray(data?.alarms) ? data.alarms : []
+    const timers = Array.isArray(data?.timers) ? data.timers : []
+    const timerCards = Array.isArray(data?.timerCards) ? data.timerCards : []
+    const activeTimers = timers.filter((timer) => timer.fired !== true)
+    const size = ui.cardSize
+    const filter = ui.cardFilter
+
+    const alarmsOn = alarms.filter((alarm) => alarm.enabled !== false)
+      .sort((a, b) => (a.nextAt === null || a.nextAt === undefined ? Number.MAX_SAFE_INTEGER : a.nextAt)
+        - (b.nextAt === null || b.nextAt === undefined ? Number.MAX_SAFE_INTEGER : b.nextAt))
+    const alarmsOff = alarms.filter((alarm) => alarm.enabled === false)
+    const running = activeTimers.slice().sort((a, b) => timerRemaining(a, now) - timerRemaining(b, now))
+    const cards = timerCards.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    const missedAlarms = alarms.filter((alarm) => alarm.missedAt !== null && alarm.missedAt !== undefined)
+
+    const counts = {
+      all: alarms.length + activeTimers.length + timerCards.length,
+      alarm: alarms.length,
+      timer: timerCards.length + activeTimers.length,
+      running: activeTimers.length,
+      off: alarmsOff.length,
+      missed: missedAlarms.length,
+    }
+
+    const openAlarm = () => { ui.newMenuOpen = false; ui.editor = { alarm: null }; emit() }
+    const openCard = () => { ui.newMenuOpen = false; ui.timerCardEditor = { card: null }; emit() }
+
+    async function addSamples() {
+      const cardsToAdd = [
+        { label: '番茄钟', minutes: 25, sound: { kind: 'builtin', id: 'chime' }, remindBeforeMinutes: 5 },
+        { label: '泡面', minutes: 5, sound: { kind: 'builtin', id: 'marimba' }, remindBeforeMinutes: 0 },
+        { label: '午休', minutes: 20, sound: { kind: 'builtin', id: 'sunrise' }, remindBeforeMinutes: 5 },
+      ]
+      try {
+        for (const card of cardsToAdd) await rpc('/timer-cards', card)
+        await rpc('/alarms', {
+          time: '07:30',
+          label: '早起',
+          repeat: 'weekdays',
+          sound: { kind: 'builtin', id: 'chime' },
+          remindBeforeMinutes: 10,
+          enabled: false,
+        })
+        toast('示例卡片已添加')
+      } catch (error) {
+        toast(error?.message || String(error), 'error')
+      }
+    }
+
+    async function clearMissed() {
+      if (missedAlarms.length === 0) return
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function'
+        && !window.confirm('清理 ' + missedAlarms.length + ' 个已错过的一次性闹钟？')) return
+      try {
+        for (const alarm of missedAlarms) await rpc('/alarms/delete', { id: alarm.id })
+        toast('已清理 ' + missedAlarms.length + ' 个已错过闹钟')
+      } catch (error) {
+        toast(error?.message || String(error), 'error')
+      }
+    }
+
+    const items = []
+    for (const timer of running) {
+      items.push({ key: 'timer:' + timer.id, kind: 'timer', timer, enabled: true, missed: false })
+    }
+    for (const alarm of alarmsOn) {
+      items.push({ key: 'alarm:' + alarm.id, kind: 'alarm', alarm, enabled: true, missed: false })
+    }
+    for (const card of cards) {
+      items.push({ key: 'card:' + card.id, kind: 'card', card, enabled: true, missed: false })
+    }
+    for (const alarm of alarmsOff) {
+      const missed = alarm.missedAt !== null && alarm.missedAt !== undefined
+      items.push({ key: 'alarm:' + alarm.id, kind: 'alarm', alarm, enabled: false, missed })
+    }
+
+    const allKeys = items.map((item) => item.key)
+    const order = cardOrderFor(allKeys)
+    items.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
+
+    const matchesFilter = (item) => {
+      if (filter === 'all') return true
+      if (filter === 'alarm') return item.kind === 'alarm'
+      if (filter === 'timer') return item.kind === 'timer' || item.kind === 'card'
+      if (filter === 'running') return item.kind === 'timer'
+      if (filter === 'off') return item.kind === 'alarm' && item.enabled === false
+      if (filter === 'missed') return item.kind === 'alarm' && item.missed === true
+      return true
+    }
+
+    function onDragStart(event, key) {
+      const target = event.target
+      const handle = target && typeof target.closest === 'function' ? target.closest('.ac-dragHandle') : null
+      if (handle === null) {
+        event.preventDefault()
+        return
+      }
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        try { event.dataTransfer.setData('text/plain', key) } catch { /* 忽略 */ }
+      }
+      ui.draggingKey = key
+      emit()
+    }
+    function onDragOver(event) {
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    }
+    function onDrop(event, targetKey) {
+      event.preventDefault()
+      let sourceKey = ui.draggingKey
+      if (event.dataTransfer) {
+        try { sourceKey = event.dataTransfer.getData('text/plain') || sourceKey } catch { /* 忽略 */ }
+      }
+      ui.draggingKey = null
+      if (sourceKey) {
+        ui.suppressClickUntil = Date.now() + 220
+        moveCard(sourceKey, targetKey, allKeys)
+      } else emit()
+    }
+    function onDragEnd() {
+      if (ui.draggingKey !== null) {
+        ui.draggingKey = null
+        emit()
+      }
+    }
+    const dragProps = { onDragStart, onDragOver, onDrop, onDragEnd }
+
+    const visibleItems = items.filter(matchesFilter)
+    const nodes = visibleItems.map((item) => {
+      if (item.kind === 'timer') {
+        return React.createElement(ActiveTimerCard, {
+          key: item.key,
+          timer: item.timer,
+          now,
+          size,
+          dragKey: item.key,
+          dragProps,
+        })
+      }
+      if (item.kind === 'alarm') {
+        return React.createElement(AlarmCard, {
+          key: item.key,
+          alarm: item.alarm,
+          now,
+          size,
+          dragKey: item.key,
+          dragProps,
+        })
+      }
+      return React.createElement(TimerCardTile, {
+        key: item.key,
+        card: item.card,
+        size,
+        dragKey: item.key,
+        dragProps,
+        onStart: () => startTimerCard(item.card),
+        onEdit: () => { ui.timerCardEditor = { card: item.card }; emit() },
+      })
+    })
+
+    const emptyAll = counts.all === 0
+    const emptyNode = emptyAll
+      ? React.createElement('div', { className: 'ac-empty' },
+        React.createElement(IconTimer, { size: 26 }),
+        React.createElement('div', { className: 'ac-emptyTitle' }, '还没有卡片'),
+        React.createElement('div', { className: 'ac-emptyHint' }, '先建一个闹钟或倒计时卡片；也可以一键添加一组示例数据。'),
+        React.createElement('div', { className: 'ac-emptyActions' },
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-primary',
+            onClick: addSamples,
+          }, React.createElement(IconPlus, { size: 14 }), '添加示例数据'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            onClick: openAlarm,
+          }, '新建闹钟'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            onClick: openCard,
+          }, '新建卡片')))
+      : React.createElement('div', { className: 'ac-empty' },
+        React.createElement(IconTimer, { size: 26 }),
+        React.createElement('div', { className: 'ac-emptyTitle' }, '这个筛选下没有内容'),
+        React.createElement('div', { className: 'ac-emptyHint' }, '切换上面的筛选看看，或者新建一个。'))
+
+    return React.createElement(React.Fragment, null,
+      React.createElement(ClockSection),
+      React.createElement('div', { className: 'ac-sectionHead ac-cardsHead' },
+        React.createElement('span', { className: 'ac-sectionTitle' }, '我的卡片'),
+        React.createElement('span', { className: 'ac-sectionHint' }, counts.all + ' 个'),
+        React.createElement('div', { className: 'ac-filters' },
+          CARD_FILTERS.map(([value, label]) => React.createElement('button', {
+            key: value,
+            type: 'button',
+            className: 'ac-chip',
+            'data-active': filter === value ? 'true' : 'false',
+            'aria-pressed': filter === value ? 'true' : 'false',
+            onClick: () => setCardFilter(value),
+          }, label, React.createElement('span', { className: 'ac-chipCount' }, counts[value])))),
+        missedAlarms.length > 0 ? React.createElement('button', {
+          type: 'button',
+          className: 'ac-linkBtn ac-cleanMissed',
+          onClick: clearMissed,
+        }, '清理已错过') : null,
+        React.createElement('div', { className: 'ac-cardTools' },
+          React.createElement('div', { className: 'ac-sizes', role: 'group', 'aria-label': '卡片大小' },
+            CARD_SIZES.map(([value, label]) => React.createElement('button', {
+              key: value,
+              type: 'button',
+              className: 'ac-sizeBtn',
+              'data-active': size === value ? 'true' : 'false',
+              'aria-pressed': size === value ? 'true' : 'false',
+              onClick: () => setCardSize(value),
+            }, label))),
+          React.createElement('div', { className: 'ac-newWrap' },
+            React.createElement('button', {
+              type: 'button',
+              className: 'ac-primary',
+              onClick: toggleNewMenu,
+            }, React.createElement(IconPlus, { size: 14 }), '新建'),
+            ui.newMenuOpen ? React.createElement('div', { className: 'ac-newMenu', role: 'menu' },
+              React.createElement('button', {
+                type: 'button',
+                role: 'menuitem',
+                onClick: openAlarm,
+              }, React.createElement(IconBell, { size: 14 }), '新建闹钟'),
+              React.createElement('button', {
+                type: 'button',
+                role: 'menuitem',
+                onClick: openCard,
+              }, React.createElement(IconTimer, { size: 14 }), '新建倒计时卡片')) : null))),
+      nodes.length === 0
+        ? emptyNode
+        : React.createElement('div', { className: 'ac-cardGrid', 'data-size': size }, nodes),
+      ui.newMenuOpen ? React.createElement('div', {
+        className: 'ac-menuScrim',
+        onClick: () => { ui.newMenuOpen = false; emit() },
+      }) : null)
   }
 
   function Panel() {
@@ -3228,10 +4772,11 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         React.createElement(IconBell, { size: 17, filled: true }),
         React.createElement('span', { className: 'ac-title' }, '闹钟')),
       React.createElement('div', { className: 'ac-headActions' },
+        React.createElement('span', { className: 'ac-headScope' }, '全局'),
         React.createElement('button', {
           type: 'button',
           className: 'ac-ghost',
-          title: '管理自定义铃声',
+          title: '全局铃声库（闹钟和倒计时卡片共用）',
           onClick: () => { ui.soundsOpen = true; emit() },
         }, React.createElement(IconMusic, { size: 14 }), '铃声库'),
         React.createElement('button', {
@@ -3243,14 +4788,13 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         hostSupportsZones() ? React.createElement('button', {
           type: 'button',
           className: 'ac-ghost',
-          title: '切换闹钟背景',
+          title: '页面背景 / 图片素材',
           onClick: () => { ui.backgroundOpen = true; emit() },
-        }, React.createElement(IconImage, { size: 14 }), '背景') : null,
-        React.createElement('button', {
-          type: 'button',
-          className: 'ac-primary',
-          onClick: () => { ui.editor = { alarm: null }; emit() },
-        }, React.createElement(IconPlus, { size: 14 }), '新建闹钟')))
+        }, React.createElement(IconImage, { size: 14 }), '图片素材') : null))
+
+    const pageBackground = React.createElement('div', { className: 'ac-pageBg', 'aria-hidden': 'true' },
+      React.createElement(BackgroundLayer, { background: data?.background || DEFAULT_BACKGROUND }),
+      React.createElement('span', { className: 'ac-pageScrim' }))
 
     if (data === null) {
       const body = ui.status === 'error'
@@ -3269,34 +4813,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         className: 'ac-root',
         role: 'region',
         'aria-label': '闹钟',
-      }, header, React.createElement('div', { className: 'ac-scroll' }, body))
+      }, pageBackground, header, React.createElement('div', { className: 'ac-scroll' }, body))
     }
-
-    const tabs = React.createElement('div', {
-      className: 'ac-tabs',
-      role: 'tablist',
-      'aria-label': '视图',
-    },
-      React.createElement('button', {
-        type: 'button',
-        role: 'tab',
-        className: 'ac-tab',
-        'aria-selected': ui.view === 'alarms' ? 'true' : 'false',
-        'data-active': ui.view === 'alarms' ? 'true' : 'false',
-        onClick: () => setView('alarms'),
-      }, '闹钟'),
-      React.createElement('button', {
-        type: 'button',
-        role: 'tab',
-        className: 'ac-tab',
-        'aria-selected': ui.view === 'clocks' ? 'true' : 'false',
-        'data-active': ui.view === 'clocks' ? 'true' : 'false',
-        onClick: () => setView('clocks'),
-      }, '世界时钟'))
-
-    const viewNode = ui.view === 'clocks'
-      ? React.createElement(WorldClockView)
-      : React.createElement(AlarmsView)
 
     const realtime = ui.realtime
     const foot = React.createElement('div', { className: 'ac-foot' },
@@ -3310,12 +4828,16 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       role: 'region',
       'aria-label': '闹钟',
     },
+      pageBackground,
       header,
-      tabs,
       React.createElement('div', { className: 'ac-scroll' },
-        viewNode,
+        React.createElement(HomeView),
         foot),
       ui.editor !== null ? React.createElement(Editor, { key: ui.editor.alarm === null ? 'new' : ui.editor.alarm.id, alarm: ui.editor.alarm }) : null,
+      ui.timerCardEditor !== null ? React.createElement(TimerCardEditor, {
+        key: ui.timerCardEditor.card === null ? 'new-card' : ui.timerCardEditor.card.id,
+        card: ui.timerCardEditor.card,
+      }) : null,
       ui.soundsOpen ? React.createElement(SoundsDialog) : null,
       ui.settingsOpen ? React.createElement(SettingsDialog) : null,
       ui.backgroundOpen && hostSupportsZones() ? React.createElement(BackgroundDialog) : null,
@@ -3352,6 +4874,13 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       order: 60,
       label: '闹钟响铃',
     }, RingOverlayHost))
+
+    slots.inject('shell.overlay', () => slots.register({
+      name: 'shell.overlay',
+      id: 'alarm-clock-remind',
+      order: 59,
+      label: '提前提醒',
+    }, ReminderHost))
   }
 
   exports.apply = function apply(ctx) {

@@ -2,13 +2,14 @@
  * dsh-plugin-alarm-clock — 闹钟 · Host 半侧
  *
  * 职责：
- *   1. 存：闹钟、铃声库、设置持久化到 `$DSH_HOME/alarm-clock.json`（默认 `~/.dsh/alarm-clock.json`，
- *      可用插件配置 `storePath` 覆盖）；自定义铃声文件放在旁边的 `alarm-clock/sounds/`。
- *   2. 调度：Host 侧每秒检查一次「现在该响哪个闹钟」，进程休眠/改系统时间也能补上；
+ *   1. 存：闹钟、倒计时（计时器）、铃声库、设置持久化到 `$DSH_HOME/alarm-clock.json`
+ *      （默认 `~/.dsh/alarm-clock.json`，可用插件配置 `storePath` 覆盖）；自定义铃声文件
+ *      放在旁边的 `alarm-clock/sounds/`。
+ *   2. 调度：Host 侧每秒检查一次「现在该响哪个闹钟/倒计时」，进程休眠/改系统时间也能补上；
  *      响铃状态同样持久化，客户端刷新后不会把正在响的闹钟弄丢。
  *   3. 通道：`/api/dsh-alarm-clock/*` 同源 HTTP 端点 + `/events` SSE 推送，
- *      给 Client 半侧读状态、改闹钟、上传/试听铃声、接收响铃事件。
- *   4. 工具：注册 6 个 `alarm_clock_*` 模型工具，让「明早七点叫我」直接变成闹钟。
+ *      给 Client 半侧读状态、改闹钟/倒计时、上传/试听铃声、接收响铃事件。
+ *   4. 工具：注册 `alarm_clock_*` 模型工具，让「明早七点叫我」「倒计时 25 分钟」直接生效。
  *
  * 说明：刻意不 import `@deepseek-ai/*`，只用 Node 内置模块 —— 插件装在 profile 里时
  * 宿主解析第三方包的 ESM 钩子不保证可用，零依赖最稳。
@@ -19,7 +20,7 @@ import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
 
 /** 版本号：跟着 package.json 走（手工同步）。 */
-const PACKAGE_VERSION = '0.3.1'
+const PACKAGE_VERSION = '0.7.0'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-alarm-clock'
@@ -36,9 +37,15 @@ const MAX_UPLOAD_BYTES = 24 * 1024 * 1024
 
 /** 数量上限，防止误操作把面板撑爆。 */
 const MAX_ALARMS = 60
+const MAX_TIMERS = 12
+const MAX_TIMER_CARDS = 24
 const MAX_SOUNDS = 40
 const MAX_BACKGROUNDS = 20
 const MAX_BACKGROUND_BYTES = 12 * 1024 * 1024
+
+/** 倒计时时长范围：至少 1 秒，最长 24 小时。 */
+const MIN_TIMER_MS = 1000
+const MAX_TIMER_MS = 24 * 60 * 60 * 1000
 
 /** 到点后仍然补响的窗口：进程刚醒/客户端刚连上时不至于错过；超过就当作错过了。 */
 const FIRE_GRACE_MS = 5 * 60 * 1000
@@ -149,6 +156,22 @@ const clockLabel = (ms) => {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
+/** 把毫秒说成人话（倒计时工具输出用）。 */
+const durationWords = (ms) => {
+  const total = Math.max(0, Math.round(Number(ms) || 0) / 1000)
+  if (total < 60) return `${Math.max(1, Math.round(total))} 秒`
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = Math.floor(total % 60)
+  const parts = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (minutes > 0) parts.push(`${minutes} 分`)
+  if (seconds > 0 && days === 0) parts.push(`${seconds} 秒`)
+  return parts.join(' ') || '0 秒'
+}
+
 const dayLabel = (ms, now = Date.now()) => {
   const a = new Date(ms)
   const b = new Date(now)
@@ -162,6 +185,8 @@ const dayLabel = (ms, now = Date.now()) => {
 }
 
 const newAlarmId = () => `a-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+const newTimerId = () => `t-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+const newTimerCardId = () => `c-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
 /** 合法时间 "HH:MM"（24 小时制），否则 null。 */
 const parseTime = (value) => {
@@ -473,6 +498,8 @@ export function apply(ctx, config) {
   /** 上一次写盘失败时的提示（避免每秒刷屏）。 */
   let lastSaveError = ''
 
+  applySeedsIfNeeded()
+
   // -------------------------------------------------------------------
   // 读写
   // -------------------------------------------------------------------
@@ -499,6 +526,62 @@ export function apply(ctx, config) {
 
   function backgroundFileOf(background) {
     return join(backgroundsDir, `${background.id}.${background.ext}`)
+  }
+
+  /** 首次使用时给 3 张倒计时卡片 + 1 张关闭的示例闹钟；已有数据只补 seed 标记。 */
+  function applySeedsIfNeeded() {
+    if (cfg.seed === false) return
+    if (state.seededAt !== null) return
+    const empty = state.alarms.length === 0 && state.timers.length === 0 && state.timerCards.length === 0
+    if (!empty) {
+      // 老用户已经有内容，不插入示例；打标后即使以后删空也不重复生成。
+      state.seededAt = Date.now()
+      return
+    }
+    const now = Date.now()
+    const cards = [
+      { label: '番茄钟', totalMs: 25 * 60_000, sound: { kind: 'builtin', id: 'chime' }, background: { kind: 'builtin', id: 'aurora' }, remindBeforeMinutes: 5 },
+      { label: '泡面', totalMs: 5 * 60_000, sound: { kind: 'builtin', id: 'marimba' }, background: { kind: 'builtin', id: 'dusk' }, remindBeforeMinutes: 0 },
+      { label: '午休', totalMs: 20 * 60_000, sound: { kind: 'builtin', id: 'sunrise' }, background: { kind: 'builtin', id: 'forest' }, remindBeforeMinutes: 5 },
+    ]
+    for (const card of cards) {
+      state.timerCards.push({
+        id: newTimerCardId(),
+        label: card.label,
+        totalMs: card.totalMs,
+        sound: card.sound,
+        background: card.background,
+        remindBeforeMinutes: card.remindBeforeMinutes,
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
+    state.alarms.push({
+      id: newAlarmId(),
+      label: '早起',
+      time: '07:30',
+      zone: 'local',
+      repeat: 'weekdays',
+      days: [1, 2, 3, 4, 5],
+      date: null,
+      enabled: false,
+      sound: { kind: 'builtin', id: 'chime' },
+      background: { kind: 'builtin', id: 'ocean' },
+      volume: null,
+      snoozeMinutes: 5,
+      remindBeforeMinutes: 10,
+      lastRemindFor: null,
+      createdAt: now,
+      updatedAt: now,
+      scheduleChangedAt: now,
+      lastFiredAt: null,
+      snoozeUntil: null,
+      snoozeRound: 0,
+      missedAt: null,
+      firedDate: null,
+    })
+    state.seededAt = now
+    save()
   }
 
   function sanitizeState(raw) {
@@ -562,25 +645,52 @@ export function apply(ctx, config) {
     if (Array.isArray(src.alarms)) {
       for (const item of src.alarms) {
         if (alarms.length >= MAX_ALARMS) break
-        const alarm = sanitizeAlarm(item, soundIds, settings)
+        const alarm = sanitizeAlarm(item, soundIds, settings, backgroundIds)
         if (alarm !== null) alarms.push(alarm)
       }
     }
 
-    const ringing = sanitizeRinging(src.ringing, alarms, soundIds)
+    // 倒计时（可同时多个）。
+    const timers = []
+    if (Array.isArray(src.timers)) {
+      for (const item of src.timers) {
+        if (timers.length >= MAX_TIMERS) break
+        const timer = sanitizeTimer(item, soundIds, settings, backgroundIds)
+        if (timer !== null) timers.push(timer)
+      }
+    }
+
+    // 可复用的倒计时卡片。
+    const timerCards = []
+    if (Array.isArray(src.timerCards)) {
+      for (const item of src.timerCards) {
+        if (timerCards.length >= MAX_TIMER_CARDS) break
+        const card = sanitizeTimerCard(item, soundIds, backgroundIds)
+        if (card !== null) timerCards.push(card)
+      }
+    }
+
+    const ringing = sanitizeRinging(src.ringing, alarms, soundIds, timers, settings)
+    // 已经响过、又没挂在响铃状态上的倒计时不保留（避免越积越多）。
+    const keptTimers = timers.filter((timer) => (
+      timer.firedAt === null || (ringing !== null && ringing.timerId === timer.id)
+    ))
 
     return {
       version: 1,
       alarms,
+      timers: keptTimers,
+      timerCards,
       sounds,
       backgrounds,
       settings,
       ringing,
+      seededAt: Number.isFinite(src.seededAt) ? src.seededAt : null,
       revision: Number.isFinite(src.revision) ? src.revision : 0,
     }
   }
 
-  function sanitizeAlarm(item, soundIds, settings) {
+  function sanitizeAlarm(item, soundIds, settings, backgroundIds) {
     if (item === null || typeof item !== 'object') return null
     const time = parseTime(item.time)
     if (time === null) return null
@@ -603,8 +713,11 @@ export function apply(ctx, config) {
       date,
       enabled: item.enabled !== false,
       sound,
+      background: sanitizeOptionalBackground(item.background, backgroundIds),
       volume,
       snoozeMinutes: Math.round(clampNumber(item.snoozeMinutes, 1, 60, settings.snoozeMinutes)),
+      remindBeforeMinutes: Math.round(clampNumber(item.remindBeforeMinutes, 0, 1440, 0)),
+      lastRemindFor: Number.isFinite(item.lastRemindFor) ? item.lastRemindFor : null,
       createdAt: Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
       updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
       scheduleChangedAt: Number.isFinite(item.scheduleChangedAt)
@@ -615,6 +728,66 @@ export function apply(ctx, config) {
       snoozeRound: Math.round(clampNumber(item.snoozeRound, 0, 99, 0)),
       missedAt: Number.isFinite(item.missedAt) ? item.missedAt : null,
       firedDate: typeof item.firedDate === 'string' ? item.firedDate : null,
+    }
+  }
+
+  /** 倒计时（计时器）：到点由 tick() 触发响铃；暂停时用 pausedRemainingMs 记剩余。 */
+  function sanitizeTimer(item, soundIds, settings, backgroundIds) {
+    if (item === null || typeof item !== 'object') return null
+    const totalMs = Math.round(clampNumber(Number(item.totalMs), MIN_TIMER_MS, MAX_TIMER_MS, 0))
+    if (totalMs < MIN_TIMER_MS) return null
+    const paused = item.paused === true
+    const firedAt = Number.isFinite(item.firedAt) ? item.firedAt : null
+    let endAt = Number.isFinite(item.endAt) ? item.endAt : null
+    let pausedRemainingMs = Number.isFinite(item.pausedRemainingMs)
+      ? Math.round(clampNumber(Number(item.pausedRemainingMs), 0, totalMs, totalMs))
+      : null
+    if (paused) {
+      if (pausedRemainingMs === null) pausedRemainingMs = totalMs
+      endAt = null
+    } else {
+      if (endAt === null) return null
+      // 过期太久又没响过：多半是 DSH 关了很久，直接丢掉，别一启动就炸响。
+      if (firedAt === null && endAt < Date.now() - FIRE_GRACE_MS) return null
+    }
+    const sound = sanitizeSound(item.sound, soundIds) || { ...DEFAULT_SOUND }
+    const volume = item.volume === null || item.volume === undefined
+      ? null
+      : clampNumber(item.volume, 0, 1, settings.volume)
+    return {
+      id: typeof item.id === 'string' && /^t-[a-z0-9]{3,40}$/.test(item.id) ? item.id : newTimerId(),
+      cardId: typeof item.cardId === 'string' && /^c-[a-z0-9]{3,40}$/.test(item.cardId) ? item.cardId : null,
+      label: oneLine(item.label, 80) || '倒计时',
+      sound,
+      background: sanitizeBackground(item.background, backgroundIds),
+      volume,
+      totalMs,
+      endAt,
+      pausedRemainingMs,
+      paused,
+      firedAt,
+      remindBeforeMinutes: Math.round(clampNumber(item.remindBeforeMinutes, 0, 1440, 0)),
+      remindedFor: Number.isFinite(item.remindedFor) ? item.remindedFor : null,
+      round: Math.round(clampNumber(item.round, 1, 99, 1)),
+      createdAt: Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
+      updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
+    }
+  }
+
+  /** 可复用倒计时卡片：只存配置，点一次才生成一个 running timer。 */
+  function sanitizeTimerCard(item, soundIds, backgroundIds) {
+    if (item === null || typeof item !== 'object') return null
+    const totalMs = Math.round(clampNumber(Number(item.totalMs), MIN_TIMER_MS, MAX_TIMER_MS, 0))
+    if (totalMs < MIN_TIMER_MS) return null
+    return {
+      id: typeof item.id === 'string' && /^c-[a-z0-9]{3,40}$/.test(item.id) ? item.id : newTimerCardId(),
+      label: oneLine(item.label, 80) || '倒计时',
+      totalMs,
+      sound: sanitizeSound(item.sound, soundIds) || { ...DEFAULT_SOUND },
+      background: sanitizeBackground(item.background, backgroundIds),
+      remindBeforeMinutes: Math.round(clampNumber(item.remindBeforeMinutes, 0, 1440, 0)),
+      createdAt: Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
+      updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
     }
   }
 
@@ -639,21 +812,45 @@ export function apply(ctx, config) {
     return { ...DEFAULT_BACKGROUND }
   }
 
-  function sanitizeRinging(input, alarms, soundIds) {
+  /** 可选背景：闹钟不设背景时返回 null，卡片显示主题渐变。 */
+  function sanitizeOptionalBackground(input, backgroundIds) {
+    if (input === null || input === undefined) return null
+    if (typeof input !== 'object') return null
+    if (input.kind === 'file' && typeof input.id === 'string' && backgroundIds.has(input.id)) {
+      return { kind: 'file', id: input.id }
+    }
+    if (input.kind === 'builtin' && BUILTIN_BACKGROUND_IDS.has(input.id)) {
+      return { kind: 'builtin', id: input.id }
+    }
+    return null
+  }
+
+  function sanitizeRinging(input, alarms, soundIds, timers, settings) {
     if (input === null || typeof input !== 'object') return null
     if (!Number.isFinite(input.startedAt)) return null
     const alarm = alarms.find((a) => a.id === input.alarmId) || null
-    if (!alarm && input.isTest !== true) return null
-    const sound = sanitizeSound(input.sound, soundIds) || (alarm !== null ? alarm.sound : { ...DEFAULT_SOUND })
+    const timer = typeof input.timerId === 'string'
+      ? (timers.find((t) => t.id === input.timerId) || null)
+      : null
+    const isTest = input.isTest === true
+    if (alarm === null && timer === null && !isTest) return null
+    const kind = timer !== null ? 'timer' : (isTest ? 'test' : 'alarm')
+    const fallbackSound = timer !== null ? timer.sound : (alarm !== null ? alarm.sound : { ...DEFAULT_SOUND })
+    const sound = sanitizeSound(input.sound, soundIds) || fallbackSound
     const quietAt = Number.isFinite(input.quietAt) ? input.quietAt : input.startedAt + 300_000
+    const volumeFallback = timer !== null && timer.volume !== null
+      ? timer.volume
+      : (settings !== null && settings !== undefined ? settings.volume : 0.8)
     return {
       id: typeof input.id === 'string' ? input.id : `r-${Date.now().toString(36)}`,
       alarmId: alarm !== null ? alarm.id : null,
-      isTest: input.isTest === true,
-      zone: alarm !== null ? alarm.zone : (isValidZone(input.zone) ? input.zone : 'local'),
-      label: oneLine(input.label, 80) || (alarm !== null ? alarm.label : '测试响铃'),
+      timerId: timer !== null ? timer.id : null,
+      kind,
+      isTest,
+      zone: alarm !== null ? alarm.zone : 'local',
+      label: oneLine(input.label, 80) || (timer !== null ? timer.label : (alarm !== null ? alarm.label : '测试响铃')),
       sound,
-      volume: clampNumber(input.volume, 0, 1, 0.8),
+      volume: clampNumber(input.volume, 0, 1, volumeFallback),
       scheduledAt: Number.isFinite(input.scheduledAt) ? input.scheduledAt : input.startedAt,
       startedAt: input.startedAt,
       quietAt,
@@ -674,10 +871,13 @@ export function apply(ctx, config) {
         savedAt: Date.now(),
         revision,
         alarms: state.alarms,
+        timers: state.timers,
+        timerCards: state.timerCards,
         sounds: state.sounds,
         backgrounds: state.backgrounds,
         settings: state.settings,
         ringing: state.ringing,
+        seededAt: state.seededAt || null,
       })
       const tmp = `${storePath}.tmp`
       writeFileSync(tmp, payload, 'utf8')
@@ -755,8 +955,10 @@ export function apply(ctx, config) {
       date: alarm.date,
       enabled: alarm.enabled,
       sound: soundView(alarm.sound),
+      background: alarm.background === null ? null : backgroundView(alarm.background),
       volume: alarm.volume,
       snoozeMinutes: alarm.snoozeMinutes,
+      remindBeforeMinutes: alarm.remindBeforeMinutes,
       nextAt: next,
       snoozedUntil: alarm.enabled && alarm.snoozeUntil !== null && alarm.snoozeUntil > now ? alarm.snoozeUntil : null,
       lastFiredAt: alarm.lastFiredAt,
@@ -765,11 +967,50 @@ export function apply(ctx, config) {
     }
   }
 
+  function timerView(timer, now = Date.now()) {
+    let remainingMs
+    if (timer.paused) remainingMs = timer.pausedRemainingMs === null ? timer.totalMs : timer.pausedRemainingMs
+    else if (timer.firedAt !== null) remainingMs = 0
+    else remainingMs = Math.max(0, (timer.endAt === null ? now : timer.endAt) - now)
+    return {
+      id: timer.id,
+      cardId: timer.cardId,
+      label: timer.label,
+      totalMs: timer.totalMs,
+      remainingMs,
+      endAt: timer.paused || timer.firedAt !== null ? null : timer.endAt,
+      paused: timer.paused,
+      fired: timer.firedAt !== null,
+      round: timer.round,
+      sound: soundView(timer.sound),
+      background: backgroundView(timer.background),
+      volume: timer.volume,
+      remindBeforeMinutes: timer.remindBeforeMinutes,
+      createdAt: timer.createdAt,
+      updatedAt: timer.updatedAt,
+    }
+  }
+
+  function timerCardView(card) {
+    return {
+      id: card.id,
+      label: card.label,
+      totalMs: card.totalMs,
+      sound: soundView(card.sound),
+      background: backgroundView(card.background),
+      remindBeforeMinutes: card.remindBeforeMinutes,
+      createdAt: card.createdAt,
+      updatedAt: card.updatedAt,
+    }
+  }
+
   function ringingView() {
     if (state.ringing === null) return null
     return {
       id: state.ringing.id,
       alarmId: state.ringing.alarmId,
+      timerId: state.ringing.timerId === undefined ? null : state.ringing.timerId,
+      kind: state.ringing.kind || (state.ringing.isTest === true ? 'test' : 'alarm'),
       isTest: state.ringing.isTest,
       zone: state.ringing.zone || 'local',
       label: state.ringing.label,
@@ -798,6 +1039,12 @@ export function apply(ctx, config) {
         .slice()
         .sort((a, b) => a.time.localeCompare(b.time))
         .map((alarm) => alarmView(alarm, now)),
+      timers: state.timers
+        .slice()
+        .sort((a, b) => timerView(a, now).remainingMs - timerView(b, now).remainingMs)
+        .map((timer) => timerView(timer, now)),
+      timerCards: state.timerCards.map(timerCardView),
+      capabilities: { timerCards: true, reminders: true, alarmBackground: true },
       sounds: state.sounds.map((sound) => ({
         id: sound.id,
         name: sound.name,
@@ -827,6 +1074,8 @@ export function apply(ctx, config) {
       builtins: BUILTIN_SOUNDS,
       limits: {
         alarms: MAX_ALARMS,
+        timers: MAX_TIMERS,
+        timerCards: MAX_TIMER_CARDS,
         sounds: MAX_SOUNDS,
         backgrounds: MAX_BACKGROUNDS,
         uploadBytes: MAX_UPLOAD_BYTES,
@@ -892,10 +1141,11 @@ export function apply(ctx, config) {
     }
     const soundRaw = src.sound !== undefined ? src.sound : base?.sound
     const sound = soundRaw === undefined ? { ...DEFAULT_SOUND } : normalizeSoundInput(soundRaw)
-    if (sound === null) {
+    if (sound === null || sound === undefined) {
       const names = [...BUILTIN_SOUNDS.map((s) => `${s.id}（${s.name}）`), ...state.sounds.map((s) => `${s.id}（${s.name}）`)].join('、')
       throw new Error(`找不到这个铃声：${JSON.stringify(soundRaw)}。可用：${names}`)
     }
+    const backgroundIds = new Set(state.backgrounds.map((bg) => bg.id))
     return {
       label: oneLine(src.label !== undefined ? src.label : base?.label, 80) || '闹钟',
       time,
@@ -905,12 +1155,19 @@ export function apply(ctx, config) {
       date,
       enabled: src.enabled !== undefined ? src.enabled !== false : (base?.enabled ?? true),
       sound,
+      background: src.background === undefined
+        ? (base?.background ?? null)
+        : sanitizeOptionalBackground(src.background, backgroundIds),
       volume: src.volume === undefined
         ? (base?.volume ?? null)
         : (src.volume === null ? null : clampNumber(Number(src.volume), 0, 1, state.settings.volume)),
       snoozeMinutes: Math.round(clampNumber(
         src.snoozeMinutes !== undefined ? Number(src.snoozeMinutes) : base?.snoozeMinutes,
         1, 60, state.settings.snoozeMinutes,
+      )),
+      remindBeforeMinutes: Math.round(clampNumber(
+        src.remindBeforeMinutes !== undefined ? Number(src.remindBeforeMinutes) : base?.remindBeforeMinutes,
+        0, 1440, 0,
       )),
     }
   }
@@ -930,6 +1187,7 @@ export function apply(ctx, config) {
       snoozeRound: 0,
       missedAt: null,
       firedDate: null,
+      lastRemindFor: null,
     }
     state.alarms.push(alarm)
     commit()
@@ -941,11 +1199,14 @@ export function apply(ctx, config) {
     if (alarm === null) throw new Error(`没有 id 为 ${id} 的闹钟`)
     const fields = alarmFromInput(input, alarm)
     const touched = scheduleTouched(input, alarm)
+    const prevRemind = alarm.remindBeforeMinutes
     Object.assign(alarm, fields, { updatedAt: Date.now() })
+    if (alarm.remindBeforeMinutes !== prevRemind) alarm.lastRemindFor = null
     // 时间/重复规则真的变了，贪睡作废；重新启用时也清掉上一次的错过标记。
     if (touched) {
       alarm.snoozeUntil = null
       alarm.lastFiredAt = null
+      alarm.lastRemindFor = null
       alarm.scheduleChangedAt = Date.now()
     }
     if (input?.enabled !== undefined && input.enabled !== false) alarm.missedAt = null
@@ -967,6 +1228,7 @@ export function apply(ctx, config) {
     alarm.enabled = enabled !== false
     alarm.snoozeUntil = null
     alarm.lastFiredAt = null
+    alarm.lastRemindFor = null
     alarm.scheduleChangedAt = Date.now()
     if (alarm.enabled) alarm.missedAt = null
     if (alarm.enabled && alarm.repeat === 'once') {
@@ -978,11 +1240,213 @@ export function apply(ctx, config) {
     return alarm
   }
 
+  // ----- 倒计时（计时器） -----
+
+  function findTimer(id) {
+    return state.timers.find((timer) => timer.id === id) || null
+  }
+
+  function requireTimer(id) {
+    const timer = findTimer(String(id || ''))
+    if (timer === null) throw new Error(`没有 id 为 ${id} 的倒计时`)
+    return timer
+  }
+
+  /** 支持 minutes + seconds，或直接 durationMs；夹在 1 秒到 24 小时之间。 */
+  function timerDurationMs(input) {
+    const src = input !== null && typeof input === 'object' ? input : {}
+    const seconds = Number(src.seconds)
+    const minutes = Number(src.minutes)
+    const durationMs = Number(src.durationMs)
+    let total = 0
+    if (Number.isFinite(durationMs) && durationMs > 0) total = durationMs
+    else total = (Number.isFinite(minutes) ? minutes : 0) * 60_000 + (Number.isFinite(seconds) ? seconds : 0) * 1000
+    if (!(total >= MIN_TIMER_MS)) throw new Error('倒计时要至少 1 秒')
+    if (total > MAX_TIMER_MS) throw new Error('倒计时最长 24 小时')
+    return Math.round(total)
+  }
+
+  function startTimer(input) {
+    if (state.timers.length >= MAX_TIMERS) throw new Error(`最多同时 ${MAX_TIMERS} 个倒计时，先取消一个`)
+    const src = input !== null && typeof input === 'object' ? input : {}
+    const cardId = typeof src.cardId === 'string' && src.cardId !== '' ? src.cardId : ''
+    const card = cardId === '' ? null : (state.timerCards.find((item) => item.id === cardId) || null)
+    if (cardId !== '' && card === null) throw new Error('没有这张倒计时卡片')
+    const hasOwnDuration = src.minutes !== undefined || src.seconds !== undefined || src.durationMs !== undefined
+    const totalMs = card !== null && !hasOwnDuration ? card.totalMs : timerDurationMs(src)
+    const soundInput = src.sound !== undefined ? src.sound : (card !== null ? card.sound : undefined)
+    const sound = soundInput === undefined ? { ...DEFAULT_SOUND } : normalizeSoundInput(soundInput)
+    if (sound === null || sound === undefined) throw new Error('找不到这个铃声')
+    const backgroundIds = new Set(state.backgrounds.map((bg) => bg.id))
+    const background = src.background !== undefined
+      ? sanitizeBackground(src.background, backgroundIds)
+      : (card !== null ? { ...card.background } : { ...DEFAULT_BACKGROUND })
+    const remindBeforeMinutes = Math.round(clampNumber(
+      src.remindBeforeMinutes !== undefined
+        ? Number(src.remindBeforeMinutes)
+        : (card !== null ? card.remindBeforeMinutes : 0),
+      0, 1440, 0,
+    ))
+    const now = Date.now()
+    const timer = {
+      id: newTimerId(),
+      cardId: card !== null ? card.id : null,
+      label: oneLine(src.label, 80) || (card !== null ? card.label : '倒计时'),
+      sound,
+      background,
+      volume: src.volume === undefined || src.volume === null
+        ? null
+        : clampNumber(Number(src.volume), 0, 1, state.settings.volume),
+      totalMs,
+      endAt: now + totalMs,
+      pausedRemainingMs: null,
+      paused: false,
+      firedAt: null,
+      remindBeforeMinutes,
+      remindedFor: null,
+      round: 1,
+      createdAt: now,
+      updatedAt: now,
+    }
+    state.timers.push(timer)
+    commit()
+    return timer
+  }
+
+  function pauseTimer(id) {
+    const timer = requireTimer(id)
+    if (timer.firedAt !== null) throw new Error('这个倒计时已经结束')
+    if (timer.paused) return timer
+    const remaining = Math.max(0, (timer.endAt === null ? 0 : timer.endAt) - Date.now())
+    if (remaining <= 0) throw new Error('这个倒计时已经结束')
+    timer.pausedRemainingMs = remaining
+    timer.paused = true
+    timer.endAt = null
+    timer.updatedAt = Date.now()
+    commit()
+    return timer
+  }
+
+  function resumeTimer(id) {
+    const timer = requireTimer(id)
+    if (timer.firedAt !== null) throw new Error('这个倒计时已经结束')
+    if (!timer.paused) return timer
+    const remaining = Math.max(MIN_TIMER_MS, timer.pausedRemainingMs === null ? timer.totalMs : timer.pausedRemainingMs)
+    const alreadyReminded = timer.remindedFor !== null
+    timer.endAt = Date.now() + remaining
+    timer.paused = false
+    timer.pausedRemainingMs = null
+    // 已经提醒过的这一轮，继续/加时后不再重复提醒。
+    if (alreadyReminded) timer.remindedFor = timer.endAt
+    timer.updatedAt = Date.now()
+    commit()
+    return timer
+  }
+
+  function cancelTimer(id) {
+    const timer = requireTimer(id)
+    const index = state.timers.indexOf(timer)
+    if (index !== -1) state.timers.splice(index, 1)
+    if (state.ringing !== null && state.ringing.timerId === timer.id) state.ringing = null
+    commit()
+    return timer
+  }
+
+  function extendTimer(id, minutesInput) {
+    const timer = requireTimer(id)
+    if (timer.firedAt !== null) throw new Error('这个倒计时已经结束')
+    const minutes = Math.round(clampNumber(Number(minutesInput), 1, 180, 1))
+    const extra = minutes * 60_000
+    if (timer.totalMs + extra > MAX_TIMER_MS) throw new Error('倒计时最长 24 小时')
+    const currentRemaining = timer.paused
+      ? (timer.pausedRemainingMs === null ? timer.totalMs : timer.pausedRemainingMs)
+      : null
+    const alreadyReminded = timer.remindedFor !== null
+    timer.totalMs += extra
+    if (timer.paused) timer.pausedRemainingMs = currentRemaining + extra
+    else timer.endAt = (timer.endAt === null ? Date.now() : timer.endAt) + extra
+    // 运行中已经提醒过就把标记平移到新的 endAt，避免加时后重复提醒；暂停中的留到 resume 处理。
+    if (!timer.paused && alreadyReminded) timer.remindedFor = timer.endAt
+    timer.updatedAt = Date.now()
+    commit()
+    return timer
+  }
+
+  // ----- 倒计时卡片（可复用模板） -----
+
+  function findTimerCard(id) {
+    return state.timerCards.find((card) => card.id === id) || null
+  }
+
+  function timerCardFromInput(input, base) {
+    const src = input !== null && typeof input === 'object' ? input : {}
+    const hasDuration = src.minutes !== undefined || src.seconds !== undefined || src.durationMs !== undefined
+    const totalMs = base !== null && base !== undefined && !hasDuration ? base.totalMs : timerDurationMs(src)
+    const backgroundIds = new Set(state.backgrounds.map((bg) => bg.id))
+    const soundInput = src.sound !== undefined ? src.sound : base?.sound
+    const sound = soundInput === undefined ? { ...DEFAULT_SOUND } : normalizeSoundInput(soundInput)
+    if (sound === null || sound === undefined) throw new Error('找不到这个铃声')
+    return {
+      label: oneLine(src.label !== undefined ? src.label : base?.label, 80) || '倒计时',
+      totalMs,
+      sound,
+      background: src.background !== undefined
+        ? sanitizeBackground(src.background, backgroundIds)
+        : (base?.background !== undefined ? { ...base.background } : { ...DEFAULT_BACKGROUND }),
+      remindBeforeMinutes: Math.round(clampNumber(
+        src.remindBeforeMinutes !== undefined ? Number(src.remindBeforeMinutes) : base?.remindBeforeMinutes,
+        0, 1440, 0,
+      )),
+    }
+  }
+
+  function createTimerCard(input) {
+    if (state.timerCards.length >= MAX_TIMER_CARDS) throw new Error(`最多 ${MAX_TIMER_CARDS} 张倒计时卡片，先删掉一张`)
+    const now = Date.now()
+    const card = {
+      id: newTimerCardId(),
+      ...timerCardFromInput(input, null),
+      createdAt: now,
+      updatedAt: now,
+    }
+    state.timerCards.push(card)
+    commit()
+    return card
+  }
+
+  function updateTimerCard(id, input) {
+    const card = findTimerCard(id)
+    if (card === null) throw new Error(`没有 id 为 ${id} 的倒计时卡片`)
+    Object.assign(card, timerCardFromInput(input, card), { updatedAt: Date.now() })
+    commit()
+    return card
+  }
+
+  function removeTimerCard(id) {
+    const index = state.timerCards.findIndex((card) => card.id === id)
+    if (index === -1) throw new Error(`没有 id 为 ${id} 的倒计时卡片`)
+    const [card] = state.timerCards.splice(index, 1)
+    commit()
+    return card
+  }
+
+  function handleTimerAction(input) {
+    const src = input !== null && typeof input === 'object' ? input : {}
+    const action = String(src.action || '').trim()
+    if (action === 'start') return { timer: startTimer(src) }
+    if (action === 'pause') return { timer: pauseTimer(src.id) }
+    if (action === 'resume') return { timer: resumeTimer(src.id) }
+    if (action === 'cancel') return { timer: null, cancelled: cancelTimer(src.id).id }
+    if (action === 'extend') return { timer: extendTimer(src.id, src.minutes) }
+    if (action === 'list') return { timer: null }
+    throw new Error(`不认识的倒计时操作：${action === '' ? '（空）' : action}`)
+  }
+
   function testRing(input) {
     if (state.ringing !== null) throw new Error('已经有一个闹钟在响，先处理它再试响')
     const src = input !== null && typeof input === 'object' ? input : {}
     const sound = src.sound === undefined ? { ...DEFAULT_SOUND } : normalizeSoundInput(src.sound)
-    if (sound === null) throw new Error('找不到这个铃声')
+    if (sound === null || sound === undefined) throw new Error('找不到这个铃声')
     const now = Date.now()
     state.ringing = {
       id: `r-${now.toString(36)}`,
@@ -1017,6 +1481,8 @@ export function apply(ctx, config) {
     state.ringing = {
       id: `r-${now.toString(36)}`,
       alarmId: alarm.id,
+      timerId: null,
+      kind: 'alarm',
       isTest: false,
       zone: alarm.zone || 'local',
       label: alarm.label,
@@ -1027,6 +1493,33 @@ export function apply(ctx, config) {
       quietAt: now + state.settings.maxRingSeconds * 1000,
       quiet: false,
       round,
+    }
+    save()
+    broadcast({ type: 'ring', ringing: ringingView() })
+    return true
+  }
+
+  function fireTimer(timer) {
+    if (state.ringing !== null) return false
+    const now = Date.now()
+    timer.firedAt = now
+    timer.paused = false
+    timer.pausedRemainingMs = null
+    state.ringing = {
+      id: `r-${now.toString(36)}`,
+      alarmId: null,
+      timerId: timer.id,
+      kind: 'timer',
+      isTest: false,
+      zone: 'local',
+      label: timer.label,
+      sound: { ...timer.sound },
+      volume: timer.volume === null ? state.settings.volume : timer.volume,
+      scheduledAt: timer.endAt === null ? now : timer.endAt,
+      startedAt: now,
+      quietAt: now + state.settings.maxRingSeconds * 1000,
+      quiet: false,
+      round: Math.max(1, timer.round || 1),
     }
     save()
     broadcast({ type: 'ring', ringing: ringingView() })
@@ -1046,6 +1539,12 @@ export function apply(ctx, config) {
         alarm.firedDate = alarm.date
       }
     }
+    // 倒计时结束后关闭响铃，就把这条倒计时从列表里移除。
+    const timerId = state.ringing.timerId === undefined ? null : state.ringing.timerId
+    if (timerId !== null) {
+      const index = state.timers.findIndex((timer) => timer.id === timerId)
+      if (index !== -1) state.timers.splice(index, 1)
+    }
     state.ringing = null
     commit({ type: 'dismiss', at: now })
     return true
@@ -1054,6 +1553,30 @@ export function apply(ctx, config) {
   function snooze(minutesInput) {
     if (state.ringing === null) throw new Error('现在没有正在响的闹钟')
     if (state.ringing.isTest) throw new Error('测试响铃不能贪睡，直接关闭即可')
+    // 倒计时响铃的「贪睡」= 按贪睡分钟数重开一轮倒计时。
+    const ringingTimerId = state.ringing.timerId === undefined ? null : state.ringing.timerId
+    if (state.ringing.kind === 'timer' || ringingTimerId !== null) {
+      const timer = ringingTimerId === null ? null : findTimer(ringingTimerId)
+      if (timer === null) throw new Error('这个倒计时已经结束了')
+      const minutes = Math.round(clampNumber(
+        Number(minutesInput),
+        1, 60,
+        state.settings.snoozeMinutes,
+      ))
+      const now = Date.now()
+      timer.endAt = now + minutes * 60 * 1000
+      timer.totalMs = minutes * 60 * 1000
+      timer.pausedRemainingMs = null
+      timer.paused = false
+      timer.firedAt = null
+      // 贪睡重开的这一轮不再提前提醒（和闹钟一致）。
+      timer.remindedFor = timer.endAt
+      timer.round = Math.max(1, state.ringing.round || 1) + 1
+      timer.updatedAt = now
+      state.ringing = null
+      commit({ type: 'snooze', timerId: timer.id, until: timer.endAt, minutes })
+      return timer.endAt
+    }
     const alarm = state.ringing.alarmId === null ? null : findAlarm(state.ringing.alarmId)
     if (alarm === null) throw new Error('这个闹钟已经被删除了')
     const minutes = Math.round(clampNumber(
@@ -1068,6 +1591,23 @@ export function apply(ctx, config) {
     state.ringing = null
     commit({ type: 'snooze', alarmId: alarm.id, until, minutes })
     return until
+  }
+
+  /** 提前提醒：不进响铃层，只推一条 SSE 事件，客户端弹浮层/通知/短提示音。 */
+  function sendReminder(kind, target, fireAt, minutes, now) {
+    const remind = {
+      id: `rm-${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+      kind,
+      targetId: target.id,
+      label: target.label,
+      fireAt,
+      minutes,
+      sound: soundView(target.sound),
+      at: now,
+    }
+    save()
+    broadcast({ type: 'remind', remind })
+    return remind
   }
 
   /**
@@ -1088,6 +1628,50 @@ export function apply(ctx, config) {
           broadcast({ type: 'quiet', ringing: ringingView() })
         }
         return
+      }
+
+      // 提前提醒（闹钟）：每个 occurrence 只提醒一次；响铃期间不提醒。
+      for (const alarm of state.alarms) {
+        if (!alarm.enabled || alarm.remindBeforeMinutes <= 0) continue
+        if (alarm.snoozeUntil !== null && alarm.snoozeUntil > now) continue
+        const next = nextOccurrence(alarm, now)
+        if (next === null) continue
+        const remindAt = next - alarm.remindBeforeMinutes * 60_000
+        if (now < remindAt || now >= next) continue
+        if (alarm.lastRemindFor === next) continue
+        // 刚创建/刚改时间时已经进入提醒窗口，不补提醒。
+        const changedAt = alarm.scheduleChangedAt === null ? alarm.createdAt : alarm.scheduleChangedAt
+        if (changedAt > remindAt) continue
+        alarm.lastRemindFor = next
+        sendReminder('alarm', alarm, next, alarm.remindBeforeMinutes, now)
+      }
+
+      // 倒计时先于闹钟处理：精确到秒的计时器优先。
+      const expiredTimers = []
+      for (const timer of state.timers) {
+        if (timer.paused || timer.firedAt !== null) continue
+        if (timer.endAt === null) continue
+        if (now < timer.endAt) {
+          const remindMs = timer.remindBeforeMinutes * 60_000
+          if (remindMs > 0 && timer.totalMs > remindMs) {
+            const remindAt = timer.endAt - remindMs
+            if (now >= remindAt && timer.remindedFor !== timer.endAt) {
+              timer.remindedFor = timer.endAt
+              sendReminder('timer', timer, timer.endAt, timer.remindBeforeMinutes, now)
+            }
+          }
+          continue
+        }
+        if (now - timer.endAt > FIRE_GRACE_MS) {
+          expiredTimers.push(timer)
+          continue
+        }
+        if (fireTimer(timer)) return
+      }
+      if (expiredTimers.length > 0) {
+        // 被别的响铃挡太久 / 进程睡了很久：这条倒计时已经没意义了。
+        state.timers = state.timers.filter((timer) => !expiredTimers.includes(timer))
+        changed = true
       }
 
       for (const alarm of state.alarms) {
@@ -1414,9 +1998,15 @@ export function apply(ctx, config) {
         return
       }
       state.backgrounds.push(background)
-      state.settings.background = { kind: 'file', id }
+      // 卡片编辑器上传图片时用 ?select=0：只进图库，不抢全局大字卡背景。
+      const applySelection = query.get('select') !== '0'
+      if (applySelection) state.settings.background = { kind: 'file', id }
       commit()
-      sendJson(res, 200, Object.assign({ ok: true, background: backgroundView({ kind: 'file', id }) }, snapshot()))
+      sendJson(res, 200, Object.assign({
+        ok: true,
+        uploadedBackgroundId: id,
+        background: applySelection ? backgroundView({ kind: 'file', id }) : backgroundView(state.settings.background),
+      }, snapshot()))
       return
     }
 
@@ -1440,6 +2030,26 @@ export function apply(ctx, config) {
     if (action === '/alarms/toggle') {
       const alarm = toggleAlarm(String(body?.id || ''), body?.enabled !== false)
       sendJson(res, 200, Object.assign({ ok: true, alarm: alarmView(alarm) }, snapshot()))
+      return
+    }
+    if (action === '/timer') {
+      const result = handleTimerAction(body)
+      const payload = Object.assign({
+        ok: true,
+        timer: result.timer === null || result.timer === undefined ? null : timerView(result.timer),
+      }, snapshot())
+      if (result.cancelled !== undefined) payload.cancelled = result.cancelled
+      sendJson(res, 200, payload)
+      return
+    }
+    if (action === '/timer-cards') {
+      const card = body?.id ? updateTimerCard(String(body.id), body) : createTimerCard(body)
+      sendJson(res, 200, Object.assign({ ok: true, card: timerCardView(card) }, snapshot()))
+      return
+    }
+    if (action === '/timer-cards/delete') {
+      const card = removeTimerCard(String(body?.id || ''))
+      sendJson(res, 200, Object.assign({ ok: true, deleted: card.id }, snapshot()))
       return
     }
     if (action === '/dismiss') {
@@ -1579,9 +2189,31 @@ export function apply(ctx, config) {
     const flags = [
       alarm.enabled ? null : '已关闭',
       alarm.snoozeUntil !== null && alarm.snoozeUntil > now ? '贪睡中' : null,
+      alarm.remindBeforeMinutes > 0 ? `提前 ${alarm.remindBeforeMinutes} 分钟提醒` : null,
       alarm.missedAt !== null ? '已错过' : null,
     ].filter(Boolean).join('·')
     return `[${alarm.id}] ${alarm.time} ${alarm.label}（${repeatLabel(alarm)}，${zoneText}，${soundName}${flags === '' ? '' : `，${flags}`}）→ ${when}`
+  }
+
+  function toolTimerText(timer) {
+    const now = Date.now()
+    let remainingMs
+    if (timer.paused) remainingMs = timer.pausedRemainingMs === null ? timer.totalMs : timer.pausedRemainingMs
+    else if (timer.firedAt !== null) remainingMs = 0
+    else remainingMs = Math.max(0, (timer.endAt === null ? now : timer.endAt) - now)
+    const stateText = remainingMs <= 0
+      ? '已结束，正在响铃'
+      : (timer.paused ? `已暂停，还剩 ${durationWords(remainingMs)}` : `还剩 ${durationWords(remainingMs)}`)
+    const endText = timer.paused || remainingMs <= 0 || timer.endAt === null
+      ? ''
+      : `（预计 ${clockLabel(timer.endAt)} 结束）`
+    const remindText = timer.remindBeforeMinutes > 0 ? ` · 提前 ${timer.remindBeforeMinutes} 分钟提醒` : ''
+    return `[${timer.id}] ${timer.label} · ${stateText}${endText}${remindText}`
+  }
+
+  function toolTimerCardText(card) {
+    const remindText = card.remindBeforeMinutes > 0 ? ` · 提前 ${card.remindBeforeMinutes} 分钟提醒` : ''
+    return `[${card.id}] ${card.label} · ${durationWords(card.totalMs)}${remindText}`
   }
 
   const toolOutput = {
@@ -1620,15 +2252,28 @@ export function apply(ctx, config) {
   const tools = [
     defineTool({
       name: 'alarm_clock_list',
-      description: '列出桌面闹钟插件里的所有闹钟（id、时间、标签、重复规则、铃声、下一次响铃），以及自带的铃声库。用户问「我设了哪些闹钟」时用它。',
+      description: '列出桌面闹钟插件里的所有闹钟（id、时间、标签、重复规则、铃声、下一次响铃、提前提醒）、进行中的倒计时、可复用倒计时卡片，以及自带的铃声库。用户问「我设了哪些闹钟」时用它。',
       presentCall: (args) => ({ card: 'generic', title: '查看闹钟', kind: 'read', rawInput: args }),
       parameters: {},
       run: () => {
-        if (state.alarms.length === 0) {
-          return `还没有闹钟。内置铃声：${BUILTIN_SOUNDS.map((s) => `${s.id}（${s.name}）`).join('、')}${state.sounds.length > 0 ? `；自定义：${state.sounds.map((s) => `${s.id}（${s.name}）`).join('、')}` : ''}。`
+        const soundInfo = `内置铃声：${BUILTIN_SOUNDS.map((s) => `${s.id}（${s.name}）`).join('、')}${state.sounds.length > 0 ? `；自定义：${state.sounds.map((s) => `${s.id}（${s.name}）`).join('、')}` : ''}`
+        if (state.alarms.length === 0 && state.timers.length === 0 && state.timerCards.length === 0) {
+          return `还没有闹钟、倒计时或卡片。${soundInfo}。`
         }
-        const lines = state.alarms.map(toolAlarmText)
-        return [`共 ${state.alarms.length} 个闹钟：`, ...lines].join('\n')
+        const out = []
+        if (state.alarms.length > 0) {
+          out.push(`共 ${state.alarms.length} 个闹钟：`, ...state.alarms.map(toolAlarmText))
+        } else {
+          out.push('还没有闹钟。')
+        }
+        if (state.timers.length > 0) {
+          out.push(`共 ${state.timers.length} 个倒计时：`, ...state.timers.map(toolTimerText))
+        }
+        if (state.timerCards.length > 0) {
+          out.push(`可复用倒计时卡片：`, ...state.timerCards.map(toolTimerCardText))
+        }
+        out.push(soundInfo)
+        return out.join('\n')
       },
     }),
     defineTool({
@@ -1645,6 +2290,7 @@ export function apply(ctx, config) {
         sound: { type: 'string', description: '铃声：内置 id（classic/chime/radar/marimba/sunrise）或自定义铃声 id/名字；默认 chime' },
         volume: { type: 'number', description: '音量 0–1；省略则跟随全局设置' },
         snoozeMinutes: { type: 'number', description: '贪睡分钟数 1–60；省略用全局设置' },
+        remindBeforeMinutes: { type: 'number', description: '提前多少分钟提醒（0=关闭，最多 1440）；默认关闭' },
       },
       run: (input) => {
         const alarm = createAlarm({
@@ -1671,6 +2317,7 @@ export function apply(ctx, config) {
         sound: { type: 'string', description: '新的铃声（内置 id 或自定义 id/名字）' },
         volume: { type: 'number', description: '音量 0–1' },
         snoozeMinutes: { type: 'number', description: '贪睡分钟数 1–60' },
+        remindBeforeMinutes: { type: 'number', description: '提前多少分钟提醒（0=关闭，最多 1440）' },
         enabled: { type: 'boolean', description: '是否启用' },
       },
       run: (input) => {
@@ -1699,7 +2346,7 @@ export function apply(ctx, config) {
     }),
     defineTool({
       name: 'alarm_clock_snooze',
-      description: '让正在响的闹钟贪睡若干分钟（默认用这个闹钟自己的贪睡设置）。',
+      description: '让正在响的闹钟（或倒计时）贪睡若干分钟；倒计时会按这个分钟数重新开始一轮。',
       presentCall: (args) => ({ card: 'generic', title: '闹钟贪睡', kind: 'edit', rawInput: args }),
       parameters: {
         minutes: { type: 'number', description: '贪睡分钟数 1–60；省略用闹钟自己的设置' },
@@ -1713,7 +2360,7 @@ export function apply(ctx, config) {
     }),
     defineTool({
       name: 'alarm_clock_dismiss',
-      description: '关闭正在响的闹钟（不贪睡）。',
+      description: '关闭正在响的闹钟或倒计时（不贪睡）。',
       presentCall: (args) => ({ card: 'generic', title: '关闭闹钟', kind: 'edit', rawInput: args }),
       parameters: {},
       run: () => {
@@ -1721,6 +2368,71 @@ export function apply(ctx, config) {
         const label = state.ringing.label
         dismiss()
         return `已关闭「${label}」。`
+      },
+    }),
+    defineTool({
+      name: 'alarm_clock_timer',
+      description: '管理桌面倒计时（计时器）。用户说「倒计时 25 分钟」「番茄钟 25 分钟」「10 分钟后提醒我」时用它；到点会全屏响铃。action=start 开始（可用 card 直接启动保存过的卡片）；pause/resume/cancel/extend 需要 id（先用 list 查）；list 查看倒计时和卡片。',
+      presentCall: (args) => ({ card: 'generic', title: `倒计时：${args?.action ?? ''}`, kind: 'edit', rawInput: args }),
+      parameters: {
+        action: { type: 'string', required: true, enum: ['start', 'pause', 'resume', 'cancel', 'extend', 'list'], description: 'start 开始 / pause 暂停 / resume 继续 / cancel 取消 / extend 加时 / list 查看' },
+        id: { type: 'string', description: '倒计时 id（形如 t-xxxxxx），pause/resume/cancel/extend 时必填' },
+        card: { type: 'string', description: '倒计时卡片 id 或名字；start 时用它启动保存过的卡片' },
+        minutes: { type: 'number', description: '分钟数：start 时作为时长（与 seconds 相加）；extend 时默认 1' },
+        seconds: { type: 'number', description: 'start 时额外的秒数' },
+        label: { type: 'string', description: '标签，例如「泡面」「番茄钟」' },
+        sound: { type: 'string', description: '铃声：内置 id（classic/chime/radar/marimba/sunrise）或自定义铃声 id/名字；默认 chime' },
+        volume: { type: 'number', description: '音量 0–1；省略跟随全局' },
+        remindBeforeMinutes: { type: 'number', description: '提前多少分钟提醒（0=关闭，最多 1440）；默认关闭' },
+      },
+      run: (input) => {
+        const action = String(input.action || '')
+        if (action === 'start') {
+          const cardKey = String(input.card || '').trim()
+          if (cardKey !== '') {
+            const card = findTimerCard(cardKey) || state.timerCards.find((item) => item.label === cardKey) || null
+            if (card === null) throw new Error(`找不到倒计时卡片「${cardKey}」`)
+            const timer = startTimer({
+              cardId: card.id,
+              remindBeforeMinutes: input.remindBeforeMinutes,
+            })
+            return `已开始卡片「${card.label}」：${toolTimerText(timer)}`
+          }
+          const minutes = Number(input.minutes)
+          const seconds = Number(input.seconds)
+          if (!(minutes > 0) && !(seconds > 0)) throw new Error('start 需要 minutes、seconds 或 card，例如「25 分钟」')
+          const timer = startTimer({
+            minutes: Number.isFinite(minutes) ? minutes : 0,
+            seconds: Number.isFinite(seconds) ? seconds : 0,
+            label: input.label,
+            volume: input.volume,
+            remindBeforeMinutes: input.remindBeforeMinutes,
+            sound: input.sound === undefined ? undefined : resolveToolSound(input.sound),
+          })
+          return `已开始倒计时：${toolTimerText(timer)}`
+        }
+        if (action === 'list') {
+          const lines = []
+          if (state.timers.length > 0) {
+            lines.push(`共 ${state.timers.length} 个倒计时：`, ...state.timers.map(toolTimerText))
+          } else {
+            lines.push('现在没有进行中的倒计时。')
+          }
+          if (state.timerCards.length > 0) {
+            lines.push(`可复用卡片：`, ...state.timerCards.map(toolTimerCardText))
+          }
+          return lines.join('\n')
+        }
+        const id = String(input.id || '')
+        if (id === '') throw new Error('需要 id；先用 alarm_clock_timer action=list 查看')
+        if (action === 'pause') { const timer = pauseTimer(id); return `已暂停：${toolTimerText(timer)}` }
+        if (action === 'resume') { const timer = resumeTimer(id); return `已继续：${toolTimerText(timer)}` }
+        if (action === 'cancel') { const timer = cancelTimer(id); return `已取消倒计时：[${timer.id}] ${timer.label}` }
+        if (action === 'extend') {
+          const timer = extendTimer(id, input.minutes === undefined ? 1 : input.minutes)
+          return `已加时：${toolTimerText(timer)}`
+        }
+        throw new Error(`不认识的倒计时操作：${action}`)
       },
     }),
   ]
@@ -1782,5 +2494,5 @@ export function apply(ctx, config) {
     for (const tool of tools) toolCtx.tools.register(tool)
   })
 
-  console.log(`[dsh-plugin-alarm-clock] 就绪：${storePath}（${state.alarms.length} 个闹钟，${state.sounds.length} 个自定义铃声）`)
+  console.log(`[dsh-plugin-alarm-clock] 就绪：${storePath}（${state.alarms.length} 个闹钟，${state.timers.length} 个倒计时，${state.timerCards.length} 张卡片，${state.sounds.length} 个自定义铃声）`)
 }
