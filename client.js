@@ -31,6 +31,11 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   const BACKGROUND_VIEW_KEY = 'dsh-alarm-clock:bg-views'
   const CARD_VIEW_KEY = 'dsh-alarm-clock:cards-view'
   const CARD_ORDER_KEY = 'dsh-alarm-clock:card-order'
+  const PAGE_TONE_KEY = 'dsh-alarm-clock:page-tone'
+  const PAGE_TONE_VERSION_KEY = 'dsh-alarm-clock:page-tone-version'
+  const MC_TAB_KEY = 'dsh-alarm-clock:dashboard-tab'
+  const STOPWATCH_KEY = 'dsh-alarm-clock:stopwatch'
+  const NOISE_KEY = 'dsh-alarm-clock:noise'
   const MAX_WORLD_CLOCKS = 12
   const LOCAL_ZONE = (() => {
     try {
@@ -344,7 +349,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   }
 
   function readWorldPrefs() {
-    const fallback = { worldZones: [], clockHour12: false, clockSeconds: true, worldZone: 'local' }
+    const fallback = { worldZones: ['Asia/Taipei', 'Asia/Tokyo', 'Asia/Seoul', 'Asia/Singapore'], clockHour12: false, clockSeconds: true, worldZone: 'local' }
     try {
       if (typeof localStorage === 'undefined') return fallback
       const raw = localStorage.getItem(WORLD_KEY)
@@ -412,6 +417,91 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     } catch { /* 隐私模式写不了，忽略 */ }
   }
 
+  function readPageTone() {
+    const fallback = { opacity: 0.95, brightness: 1.25, clockOpacity: 0.45 }
+    try {
+      if (typeof localStorage === 'undefined') return fallback
+      if (localStorage.getItem(PAGE_TONE_VERSION_KEY) !== '3') return fallback
+      const raw = localStorage.getItem(PAGE_TONE_KEY)
+      if (raw === null) return fallback
+      const parsed = JSON.parse(raw)
+      return {
+        opacity: clamp(Number(parsed?.opacity) || fallback.opacity, 0.2, 1),
+        brightness: clamp(Number(parsed?.brightness) || fallback.brightness, 0.5, 1.5),
+        clockOpacity: clamp(Number(parsed?.clockOpacity) || fallback.clockOpacity, 0.2, 1),
+      }
+    } catch {
+      return fallback
+    }
+  }
+
+  function savePageTone() {
+    try {
+      if (typeof localStorage === 'undefined') return
+      localStorage.setItem(PAGE_TONE_KEY, JSON.stringify(ui.pageTone))
+      localStorage.setItem(PAGE_TONE_VERSION_KEY, '3')
+    } catch { /* 隐私模式写不了，忽略 */ }
+  }
+
+  function readMcTab() {
+    try {
+      if (typeof localStorage === 'undefined') return 'clock'
+      const raw = localStorage.getItem(MC_TAB_KEY)
+      return raw === 'local' || raw === 'zones' ? raw : 'clock'
+    } catch {
+      return 'clock'
+    }
+  }
+
+  function saveMcTab() {
+    try {
+      if (typeof localStorage === 'undefined') return
+      localStorage.setItem(MC_TAB_KEY, ui.mcTab)
+    } catch { /* 忽略 */ }
+  }
+
+  function readStopwatch() {
+    try {
+      if (typeof localStorage === 'undefined') return { running: false, startAt: 0, elapsedMs: 0 }
+      const parsed = JSON.parse(localStorage.getItem(STOPWATCH_KEY) || 'null')
+      const elapsedMs = Math.max(0, Number(parsed?.elapsedMs) || 0)
+      const running = parsed?.running === true
+      const startAt = running ? Math.max(0, Number(parsed?.startAt) || Date.now()) : 0
+      return { running, startAt, elapsedMs }
+    } catch {
+      return { running: false, startAt: 0, elapsedMs: 0 }
+    }
+  }
+
+  function saveStopwatch() {
+    try {
+      if (typeof localStorage === 'undefined') return
+      localStorage.setItem(STOPWATCH_KEY, JSON.stringify(ui.stopwatch))
+    } catch { /* 忽略 */ }
+  }
+
+  function readNoisePrefs() {
+    try {
+      if (typeof localStorage === 'undefined') return { type: 'white', volume: 0.35, playing: false }
+      const parsed = JSON.parse(localStorage.getItem(NOISE_KEY) || 'null')
+      const type = parsed?.type === 'pink' || parsed?.type === 'brown' ? parsed.type : 'white'
+      return {
+        type,
+        volume: clamp(Number(parsed?.volume) || 0.35, 0, 1),
+        playing: false,
+      }
+    } catch {
+      return { type: 'white', volume: 0.35, playing: false }
+    }
+  }
+
+  function saveNoisePrefs() {
+    try {
+      if (typeof localStorage === 'undefined') return
+      localStorage.setItem(NOISE_KEY, JSON.stringify({ type: ui.noise.type, volume: ui.noise.volume }))
+    } catch { /* 忽略 */ }
+  }
+
   // -------------------------------------------------------------------------
   // 样式
   // -------------------------------------------------------------------------
@@ -440,16 +530,23 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-heroBgGradient{position:absolute;inset:0;background-size:cover;background-position:center}
 .ac-heroScrim{position:absolute;inset:0;background:rgba(5,7,10,.52);pointer-events:none}
 .ac-hero::before,.ac-hero::after{z-index:1}
-.ac-dial{display:block;overflow:visible}
-.ac-dialFace{fill:var(--dsw-alias-bg-base);stroke:var(--dsw-alias-border-l2);stroke-width:1.5}
-.ac-dialTick{stroke:var(--dsw-alias-border-l2);stroke-width:1;opacity:.75}
-.ac-dialTick[data-major="true"]{stroke:var(--dsw-alias-label-secondary);stroke-width:2;opacity:1}
-.ac-dialNumeral{fill:var(--dsw-alias-label-secondary);font-size:14px;font-weight:500;font-family:inherit;text-anchor:middle;dominant-baseline:central}
-.ac-dialHour{stroke:var(--dsw-alias-label-primary);stroke-width:6;stroke-linecap:round}
-.ac-dialMinute{stroke:var(--dsw-alias-label-primary);stroke-width:3.8;stroke-linecap:round}
-.ac-dialSecond{stroke:var(--dsw-alias-state-error-primary);stroke-width:1.7;stroke-linecap:round}
-.ac-dialCenter{fill:var(--dsw-alias-state-error-primary)}
-.ac-dialCenterHole{fill:var(--dsw-alias-bg-base)}
+.ac-dial{display:block;overflow:visible;filter:drop-shadow(0 10px 18px rgba(0,0,0,.28))}
+.ac-dialBezel{fill:none;stroke:rgba(255,255,255,.2);stroke-width:2}
+.ac-dialFace{stroke:rgba(255,255,255,.1);stroke-width:1.2}
+.ac-dialInnerRing{fill:none;stroke:rgba(255,255,255,.07);stroke-width:1}
+.ac-dialGlass{pointer-events:none}
+.ac-dialTick{stroke:rgba(255,255,255,.3);stroke-width:1;opacity:.72}
+.ac-dialTick[data-major="true"]{stroke:rgba(255,255,255,.74);stroke-width:2;opacity:1}
+.ac-dialNumeral{fill:rgba(255,255,255,.62);font-size:13.5px;font-weight:600;font-family:inherit;text-anchor:middle;dominant-baseline:central}
+.ac-dialHour{stroke:#f4f7ff;stroke-width:5.6;stroke-linecap:round;filter:drop-shadow(0 2px 2px rgba(0,0,0,.5))}
+.ac-dialMinute{stroke:#f4f7ff;stroke-width:3.4;stroke-linecap:round;filter:drop-shadow(0 2px 2px rgba(0,0,0,.5))}
+.ac-dialSecond{stroke:#ff6b6b;stroke-width:1.4;stroke-linecap:round;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+.ac-dialSecondTail{fill:#ff6b6b}
+.ac-dialCenterCap{fill:#0b1018;stroke:rgba(255,255,255,.26);stroke-width:1.4}
+.ac-dialCenter{fill:#ff6b6b}
+.ac-dialCenterHole{fill:#0b1018}
+.ac-clockLocalDial{filter:none}
+.ac-clockZone .ac-dial{filter:drop-shadow(0 6px 12px rgba(0,0,0,.24))}
 .ac-dial[data-mini="true"] .ac-dialNumeral{display:none}
 .ac-dial[data-mini="true"] .ac-dialHour{stroke-width:4.5}
 .ac-dial[data-mini="true"] .ac-dialMinute{stroke-width:3}
@@ -548,10 +645,14 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-bgPreview{position:relative;height:132px;border-radius:12px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);margin-bottom:12px}
 .ac-bgControls{display:flex;flex-direction:column;gap:8px}
 .ac-bgControlRow{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
-.ac-bgControlLabel{flex:none;width:56px}
+.ac-bgControlLabel{flex:none;width:78px}
 .ac-bgControlRow input[type="range"]{flex:1 1 auto;min-width:0;accent-color:var(--dsw-alias-brand-primary)}
 .ac-bgControlValue{flex:none;width:40px;text-align:right;font-variant-numeric:tabular-nums}
 .ac-bgControlFoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px}
+.ac-fitSwitch{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.ac-fitSwitch button{height:24px;min-width:46px;padding:0 9px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}
+.ac-fitSwitch button:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
+.ac-fitSwitch button[data-active="true"]{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);font-weight:600}
 .ac-bgTile,.ac-bgCard{position:relative;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:6px}
 .ac-bgTile{cursor:pointer;text-align:left;font:inherit;color:inherit;display:flex;flex-direction:column;gap:6px}
 .ac-bgTile:hover,.ac-bgCard:hover{border-color:var(--dsw-alias-border-l2)}
@@ -707,7 +808,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-clockHead{flex-wrap:wrap}
 .ac-clockHead .ac-sectionActions{margin-left:auto;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .ac-clockBoard{display:flex;height:248px;border:1px solid var(--dsw-alias-border-l1);border-radius:18px;overflow:hidden;background:radial-gradient(120% 160% at 8% -30%, color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent), transparent 60%), var(--dsw-alias-bg-layer-1)}
-.ac-clockLocal{width:372px;flex:none;display:flex;align-items:center;gap:20px;padding:20px 22px;border-right:1px solid var(--dsw-alias-border-l1);min-width:0}
+.ac-clockLocal{width:clamp(300px,36%,372px);flex:none;display:flex;align-items:center;gap:20px;padding:20px 22px;border-right:1px solid var(--dsw-alias-border-l1);min-width:0}
 .ac-clockLocalDial{flex:none;width:158px;height:158px;display:flex;align-items:center;justify-content:center}
 .ac-clockLocalDial svg{width:100%;height:100%}
 .ac-clockLocalInfo{min-width:0}
@@ -718,8 +819,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-clockLocalSuffix{margin-left:3px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);letter-spacing:.4px}
 .ac-clockLocalDate{margin-top:9px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .ac-clockLocalGmt{margin-top:4px;font-size:10.5px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ac-clockZones{flex:1 1 auto;min-width:0;display:flex;align-items:stretch;padding:14px 0 14px 6px;overflow-x:auto;overflow-y:hidden}
-.ac-clockZone{position:relative;width:158px;flex:none;display:flex;flex-direction:column;align-items:center;padding:4px 10px 0;border-left:1px solid var(--dsw-alias-border-l1)}
+.ac-clockZones{flex:0 1 auto;min-width:0;display:flex;align-items:stretch;padding:14px 0 14px 6px;overflow-x:auto;overflow-y:hidden}
+.ac-clockZone{position:relative;width:clamp(110px,10vw,150px);flex:0 0 clamp(110px,10vw,150px);min-width:0;display:flex;flex-direction:column;align-items:center;padding:4px 8px 0;border-left:1px solid var(--dsw-alias-border-l1)}
 .ac-clockZone:first-child{border-left:0}
 .ac-clockZoneCity{font-size:11.5px;color:var(--dsw-alias-label-primary);opacity:.86;height:18px;display:flex;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-shadow:0 1px 5px rgba(0,0,0,.45)}
 .ac-clockZone .ac-dial{margin-top:4px}
@@ -827,41 +928,93 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-bgNone[data-active="true"] .ac-bgNoneThumb{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
 
 /* 单页响应式 */
-@media (max-width:980px){.ac-clockBoard{height:auto;flex-direction:column}.ac-clockLocal{width:100%;border-right:0;border-bottom:1px solid var(--dsw-alias-border-l1);padding:16px}.ac-clockZones{padding:10px 0 10px 4px}.ac-clockZone{width:142px}.ac-clockAdd{width:124px}.ac-clockLocalMain{font-size:44px}}
+@media (max-width:1000px){.ac-clockBoard{height:auto;flex-direction:column}.ac-clockLocal{width:100%;border-right:0;border-bottom:1px solid var(--dsw-alias-border-l1);padding:16px}.ac-clockZones{padding:10px 0 10px 4px}.ac-clockZone{width:142px}.ac-clockAdd{width:124px}.ac-clockLocalMain{font-size:44px}}
 
 /* 页面背景 + 全宽内容 + 半透明渐变卡片 */
 .ac-root{background:transparent}
-.ac-pageBg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
-.ac-pageBg .ac-heroBg{position:absolute;inset:0}
-.ac-pageBg .ac-heroBg{position:absolute;inset:0;filter:blur(22px) brightness(.62) saturate(.85);transform:scale(1.08)}
-.ac-pageBg .ac-heroScrim{background:rgba(4,7,12,.22)}
-.ac-pageScrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,7,12,.25),rgba(4,7,12,.4))}
-.ac-head{position:relative;z-index:3;width:100%;max-width:none;margin:0;box-sizing:border-box;padding:0 24px;background:linear-gradient(180deg,rgba(6,9,14,.7) 0%,rgba(6,9,14,.3) 60%,rgba(6,9,14,0) 100%);backdrop-filter:blur(10px);border-bottom:0}
+.ac-pageBg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;opacity:.7}
+.ac-pageBg .ac-heroBg{position:absolute;inset:0;filter:brightness(var(--ac-bg-brightness,1)) saturate(.95);transform:none}
+.ac-pageBg .ac-heroScrim{background:rgba(4,7,12,.06)}
+.ac-pageScrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,7,12,.35) 0,rgba(4,7,12,.18) 150px,rgba(4,7,12,.2) 100%)}
+.ac-head{position:relative;z-index:3;width:100%;max-width:none;min-height:54px;margin:0;box-sizing:border-box;padding:0 24px;background:transparent;backdrop-filter:none;border-bottom:0}
+.ac-title{font-size:16px;font-weight:650;letter-spacing:.2px}
+.ac-headActions .ac-ghost{height:30px;padding:0 11px;border-color:rgba(255,255,255,.14);background:rgba(9,12,18,.42);color:rgba(255,255,255,.88);border-radius:9px}
+.ac-headActions .ac-ghost:hover{border-color:rgba(255,255,255,.34);background:rgba(255,255,255,.1);color:#fff}
+.ac-brand,.ac-title{text-shadow:0 1px 6px rgba(0,0,0,.55)}
 .ac-scroll{position:relative;z-index:1;width:100%;max-width:none;margin:0;box-sizing:border-box;padding:18px 24px}
 .ac-foot{position:relative;z-index:1;width:100%;max-width:none;margin:0;box-sizing:border-box;padding:0 24px;background:linear-gradient(0deg,rgba(6,9,14,.78),rgba(6,9,14,0))}
-.ac-clockBoard{background:linear-gradient(135deg,rgba(18,24,34,.88),rgba(8,12,18,.78));backdrop-filter:blur(18px);border-color:rgba(255,255,255,.14);box-shadow:0 18px 50px rgba(0,0,0,.32)}
+.ac-clockBoard{flex:none;width:fit-content;max-width:100%;align-self:flex-start;min-height:248px;background:linear-gradient(135deg,rgba(26,32,44,var(--ac-clock-alpha,.88)),rgba(13,18,25,var(--ac-clock-alpha,.88)));backdrop-filter:none;border-color:rgba(255,255,255,.18);box-shadow:0 18px 50px rgba(0,0,0,.32)}
 .ac-sectionHead{background:transparent;border:0;border-radius:0;padding:2px 2px;box-shadow:none;backdrop-filter:none}
-.ac-sectionTitle{color:rgba(255,255,255,.86);text-shadow:0 1px 7px rgba(0,0,0,.62)}
-.ac-sectionHint{color:rgba(255,255,255,.58);text-shadow:0 1px 6px rgba(0,0,0,.55)}
+.ac-sectionTitle{color:rgba(255,255,255,.96);text-shadow:0 1px 7px rgba(0,0,0,.62)}
+.ac-sectionHint{color:rgba(255,255,255,.72);text-shadow:0 1px 6px rgba(0,0,0,.55)}
+.ac-headScope{color:rgba(255,255,255,.72);text-shadow:0 1px 6px rgba(0,0,0,.55)}
+.ac-clockZoneCity{opacity:.96}
+.ac-clockZoneDate,.ac-clockZoneGmt{color:rgba(255,255,255,.68)}
+.ac-clockBoard{border-color:rgba(255,255,255,.19)}
+.ac-livePill{flex:none;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;border:1px solid rgba(255,255,255,.13);background:rgba(255,255,255,.06);color:rgba(255,255,255,.62);font-size:10.5px;letter-spacing:.2px;white-space:nowrap}
+.ac-liveDot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary);box-shadow:0 0 0 3px rgba(61,220,151,.14)}
+.ac-livePill[data-state="reconnecting"] .ac-liveDot{background:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 3px rgba(245,185,66,.14)}
+.ac-livePill[data-state="down"] .ac-liveDot{background:var(--dsw-alias-state-error-primary);box-shadow:0 0 0 3px rgba(255,107,107,.14)}
+.ac-cardsHead .ac-sectionHint{margin-left:0}
+.ac-clockHead .ac-sectionHint{margin-left:8px}
+.ac-filters{margin-left:10px}
+.ac-filters .ac-chip{height:28px;padding:0 12px;background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.18);color:rgba(255,255,255,.7);font-weight:500;transition:background .14s,border-color .14s,color .14s,transform .14s}
+.ac-filters .ac-chip:hover{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.34);color:#fff}
+.ac-filters .ac-chip:active{transform:translateY(1px)}
+.ac-filters .ac-chip[data-active="true"]{background:#eef1f7;border-color:#eef1f7;color:#0b0d12;font-weight:600}
+.ac-filters .ac-chip[data-active="true"] .ac-chipCount{opacity:.62}
+.ac-filters .ac-chip:focus-visible{outline:2px solid rgba(238,241,247,.9);outline-offset:2px}
+.ac-formatSwitch{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:1px solid rgba(255,255,255,.18);border-radius:999px;background:rgba(255,255,255,.06);color:rgba(255,255,255,.66);font:inherit;font-size:10.5px;cursor:pointer}
+.ac-formatSwitch:hover{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.3)}
+.ac-formatSwitch:focus-visible{outline:2px solid rgba(238,241,247,.9);outline-offset:2px}
+.ac-formatOption{font-weight:500;transition:color .14s}
+.ac-formatOption[data-active="true"]{color:#fff;font-weight:600}
+.ac-formatTrack{position:relative;width:26px;height:14px;border-radius:999px;background:rgba(255,255,255,.14);transition:background .16s}
+.ac-formatKnob{position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .16s}
+.ac-formatSwitch[aria-checked="true"] .ac-formatTrack{background:rgba(255,255,255,.28)}
+.ac-formatSwitch[aria-checked="true"] .ac-formatKnob{transform:translateX(12px)}
+@media (max-width:1180px) and (min-width:1001px){
+  .ac-clockLocal{width:300px;gap:14px;padding:16px 18px}
+  .ac-clockLocalDial{width:132px;height:132px}
+  .ac-clockLocalMain{font-size:44px}
+  .ac-clockZone{width:132px;padding:4px 6px 0}
+  .ac-clockZoneTime{font-size:19px}
+  .ac-clockZoneDate{font-size:9.5px}
+  .ac-clockZoneGmt{font-size:8.5px}
+  .ac-clockAdd{width:108px;margin-left:8px}
+}
 .ac-clockEmpty{flex:1;margin:14px 16px 14px 10px;border:1px dashed rgba(255,255,255,.22);border-radius:12px;display:flex;align-items:center;justify-content:center;gap:10px;color:rgba(238,241,247,.62);font:inherit;font-size:12px;background:rgba(8,12,18,.18);cursor:pointer}
 .ac-clockEmpty:hover{border-color:rgba(238,241,247,.55);color:#eef1f7}
-.ac-cardGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;align-items:stretch}
+.ac-cardGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;align-items:stretch;flex:none}
 .ac-cardGrid[data-size="s"]{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
-.ac-cardGrid[data-size="m"]{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
-.ac-cardGrid[data-size="l"]{grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}
+.ac-cardGrid[data-size="m"]{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.ac-cardGrid[data-size="l"]{grid-template-columns:repeat(auto-fill,minmax(350px,1fr));gap:16px}
+.ac-newCardWrap{position:relative;min-height:218px;border-radius:16px}
+.ac-newCard{width:100%;height:100%;min-height:218px;border:1px dashed rgba(255,255,255,.32);border-radius:16px;background:rgba(8,12,18,.56);color:rgba(255,255,255,.84);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;cursor:pointer;font:inherit;transition:background .15s,border-color .15s,color .15s,transform .15s}
+.ac-newCard:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.5);color:#fff;transform:translateY(-1px)}
+.ac-newCard:active{transform:translateY(0)}
+.ac-newCard:focus-visible{outline:2px solid rgba(238,241,247,.9);outline-offset:2px}
+.ac-newCardPlus{width:30px;height:30px;border-radius:50%;border:1px solid rgba(255,255,255,.34);display:flex;align-items:center;justify-content:center;font-size:18px;line-height:1}
+.ac-newCardLabel{font-size:12.5px;font-weight:600}
+.ac-newCardHint{font-size:10.5px;color:rgba(255,255,255,.46)}
+.ac-newCardMenu{top:auto;bottom:calc(100% + 8px)}
+.ac-cardGrid[data-size="s"] .ac-newCardWrap{min-height:132px}
+.ac-cardGrid[data-size="s"] .ac-newCard{min-height:132px}
+.ac-cardGrid[data-size="l"] .ac-newCardWrap{min-height:300px}
+.ac-cardGrid[data-size="l"] .ac-newCard{min-height:300px}
 .ac-alarmCard,
 .ac-timerTile,
-.ac-timerCard{border-color:rgba(255,255,255,.13);box-shadow:0 16px 40px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.14);color:#fff}
+.ac-timerCard{border-color:rgba(255,255,255,.18);box-shadow:0 16px 40px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.16);color:#fff}
 .ac-alarmCard:hover,
 .ac-timerTile:hover,
-.ac-timerCard:hover{border-color:rgba(255,255,255,.3)}
-.ac-alarmCard[data-has-bg="false"]{background-color:#1a2230;background-image:radial-gradient(120% 150% at 100% 0%,rgba(108,132,190,.26),transparent 58%),linear-gradient(135deg,rgba(38,44,60,.98),rgba(11,15,23,.96))}
+.ac-timerCard:hover{border-color:rgba(255,255,255,.38)}
+.ac-alarmCard[data-has-bg="false"]{background-color:transparent;background-image:radial-gradient(120% 150% at 100% 0%,rgba(108,132,190,.2),transparent 58%),linear-gradient(135deg,rgba(38,44,60,.7),rgba(11,15,23,.54))}
 .ac-alarmCard[data-has-bg="false"] .ac-cardShade{display:none}
 .ac-alarmCard[data-disabled="true"]{opacity:1 !important}
 .ac-alarmCard[data-disabled="true"] .ac-alarmLabel,
 .ac-alarmCard[data-disabled="true"] .ac-alarmTime,
 .ac-alarmCard[data-disabled="true"] .ac-alarmMeta,
-.ac-alarmCard[data-disabled="true"] .ac-alarmNext{opacity:.62}
+.ac-alarmCard[data-disabled="true"] .ac-alarmNext{opacity:.72}
 .ac-timerCardShade,.ac-timerTileShade{background:linear-gradient(180deg,rgba(5,7,10,.14),rgba(5,7,10,.66))}
 .ac-cardShade{background:linear-gradient(180deg,rgba(5,7,10,.10),rgba(5,7,10,.62))}
 .ac-cardGrid[data-size="s"] .ac-alarmCard,
@@ -875,6 +1028,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-cardGrid[data-size="s"] .ac-alarmCard .ac-cardShade{display:none}
 .ac-cardGrid[data-size="s"] .ac-alarmCard .ac-alarmMeta,
 .ac-cardGrid[data-size="s"] .ac-alarmCard .ac-alarmNext{display:none}
+.ac-cardGrid[data-size="s"] .ac-alarmCard[data-has-bg="false"]{background:linear-gradient(135deg,rgba(38,46,64,.8),rgba(10,14,22,.62))}
 .ac-dragHandle{cursor:grab;color:rgba(255,255,255,.38);font-size:13px;line-height:1;padding:2px 1px;user-select:none;flex:none;touch-action:none}
 .ac-dragHandle:active{cursor:grabbing;color:#fff}
 .ac-alarmCard[data-dragging="true"],
@@ -885,7 +1039,175 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 .ac-toggle[data-on="false"] .ac-toggleKnob{background:rgba(238,241,247,.72)}
 .ac-timerTilePlay{opacity:.52}
 .ac-timerTile:hover .ac-timerTilePlay{opacity:1}
-/* toast */
+/* ===== 1.0 Moonlit dashboard ===== */
+.mc-app{--mc-bg:#070d1d;--mc-surface:#111d36;--mc-text:#f3f6ff;--mc-muted:#b7c5e2;--mc-border:rgba(220,232,255,.2);--mc-blue:#7ea8ff;--mc-violet:#a99bff;--mc-pink:#d9a9e8;--mc-glass:linear-gradient(145deg,rgba(220,234,255,.11),rgba(17,29,54,.62) 45%,rgba(9,18,37,.72));height:100%;overflow:auto;position:relative;z-index:1;color:var(--mc-text);font-family:Inter,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;scrollbar-width:thin;scrollbar-color:rgba(220,232,255,.26) transparent}
+.mc-app *{box-sizing:border-box}
+.mc-topbar{height:68px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 30px;position:relative;z-index:6;background:linear-gradient(180deg,rgba(4,9,20,.58),rgba(4,9,20,.2) 72%,rgba(4,9,20,0))}
+.mc-brand{display:flex;align-items:center;gap:11px;font-size:20px;font-weight:700;letter-spacing:.03em;text-shadow:0 2px 14px rgba(0,5,20,.4)}
+.mc-brandMark{width:34px;height:34px;border:1px solid var(--mc-border);border-radius:12px;display:grid;place-items:center;background:rgba(255,255,255,.1);color:#d9e8ff;backdrop-filter:blur(14px)}
+.mc-brandMark svg{width:18px;height:18px}
+.mc-sync{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;border:1px solid rgba(185,255,218,.22);background:rgba(31,120,86,.18);color:#cfeedd;font-size:11px;font-weight:500}
+.mc-sync i{width:6px;height:6px;border-radius:50%;background:#79d9b0;box-shadow:0 0 0 3px rgba(121,217,176,.15)}
+.mc-sync[data-state="reconnecting"] i{background:#f2c98a}
+.mc-sync[data-state="down"] i{background:#f18b9a}
+.mc-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.mc-ghost{height:34px;padding:0 12px;border-radius:12px;border:1px solid var(--mc-border);background:rgba(16,29,58,.34);backdrop-filter:blur(14px);color:#edf3ff;font:inherit;font-size:11.5px;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.mc-ghost:hover{background:rgba(255,255,255,.16)}
+.mc-ghost svg{width:15px;height:15px}
+.mc-subnav{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:3px 30px 16px;position:relative;z-index:5;background:linear-gradient(180deg,rgba(4,9,20,.2),rgba(4,9,20,0))}
+.mc-tabs{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.mc-tab{border:1px solid rgba(255,255,255,.1);background:rgba(4,10,24,.28);color:#fff;padding:7px 14px;border-radius:999px;font:inherit;font-size:11.5px;cursor:pointer;text-shadow:0 1px 7px rgba(0,0,0,.55)}
+.mc-tab:hover{background:rgba(255,255,255,.08);color:#fff}
+.mc-tab[data-active="true"]{background:rgba(245,248,255,.94);color:#26365d;font-weight:700;box-shadow:0 4px 20px rgba(211,224,255,.22)}
+.mc-subRight{display:flex;align-items:center;gap:8px}
+.mc-segment{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--mc-border);border-radius:999px;background:rgba(12,25,52,.3)}
+.mc-segment button{height:26px;min-width:38px;padding:0 9px;border:0;border-radius:999px;background:transparent;color:var(--mc-muted);font:inherit;font-size:10.5px;cursor:pointer}
+.mc-segment button:hover{color:#fff;background:rgba(255,255,255,.08)}
+.mc-segment button[data-active="true"]{background:rgba(238,244,255,.92);color:#24365d;font-weight:700}
+.mc-main{max-width:1800px;margin:0 auto;padding:0 30px 38px;position:relative;z-index:1}
+.mc-glass{background-color:rgba(11,24,50,var(--mc-glass-alpha,.25));background-image:linear-gradient(145deg,rgba(220,234,255,.08),rgba(17,29,54,.24) 45%,rgba(9,18,37,.36));border:1px solid var(--mc-border);box-shadow:0 22px 64px rgba(0,5,20,.32),inset 0 1px 0 rgba(255,255,255,.16);backdrop-filter:blur(22px) saturate(125%);-webkit-backdrop-filter:blur(22px) saturate(125%);border-radius:22px}
+.mc-world{display:flex;align-items:stretch;min-height:255px;padding:18px 16px;overflow-x:auto;overflow-y:hidden}
+.mc-local{flex:0 1 620px;max-width:680px;display:flex;align-items:center;gap:26px;padding:8px 22px 8px 10px;min-width:360px}
+.mc-localDial{width:170px;height:170px;flex:none;display:flex;align-items:center;justify-content:center}
+.mc-localDial svg{width:100%;height:100%}
+.mc-localInfo{min-width:0}
+.mc-eyebrow{font-size:11.5px;color:var(--mc-muted);margin-bottom:7px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.mc-localTime{font-size:54px;line-height:1.02;font-weight:300;letter-spacing:-.055em;white-space:nowrap;font-variant-numeric:tabular-nums}
+.mc-localTime small{font-size:17px;letter-spacing:0;color:var(--mc-muted);margin-left:5px}
+.mc-localDate{font-size:13.5px;margin-top:9px}
+.mc-localZone{font-size:10.5px;color:var(--mc-muted);margin-top:6px;font-family:ui-monospace,Consolas,monospace}
+.mc-city{flex:1 1 150px;max-width:300px;min-width:108px;border-left:1px solid rgba(224,236,255,.12);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:10px 6px;position:relative}
+.mc-cityName{font-size:12.5px;font-weight:600;height:19px;display:flex;align-items:center}
+.mc-cityDial{width:76px;height:76px;display:flex;align-items:center;justify-content:center}
+.mc-cityDial svg{width:100%;height:100%}
+.mc-cityTime{font-size:18.5px;font-weight:650;letter-spacing:-.02em;white-space:nowrap}
+.mc-cityDate{font-size:10px;color:var(--mc-muted)}
+.mc-cityZone{font-size:9.5px;color:var(--mc-muted);font-family:ui-monospace,Consolas,monospace}
+.mc-cityRemove{position:absolute;top:3px;right:3px;width:22px;height:22px;display:grid;place-items:center;border:1px solid transparent;border-radius:7px;background:rgba(9,18,37,.5);color:var(--mc-muted);opacity:0;cursor:pointer}
+.mc-city:hover .mc-cityRemove{opacity:1}
+.mc-cityRemove:hover{color:#fff;border-color:var(--mc-border)}
+.mc-addCity{flex:0 0 112px;border-left:1px dashed rgba(224,236,255,.16);display:grid;place-content:center;justify-items:center;gap:8px;color:var(--mc-muted);font:inherit;font-size:10.5px;background:transparent;border-top:0;border-right:0;border-bottom:0;cursor:pointer}
+.mc-addCity:hover{color:#fff}
+.mc-addCircle{width:34px;height:34px;border:1px solid rgba(230,239,255,.58);border-radius:50%;display:grid;place-items:center;font-size:21px;background:rgba(255,255,255,.06)}
+.mc-sectionHead{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:24px 2px 13px;flex-wrap:wrap}
+.mc-sectionTitle{font-size:14px;font-weight:650;letter-spacing:.02em;color:#f5f7ff}
+.mc-sectionSub{font-size:11px;color:var(--mc-muted);margin-left:8px}
+.mc-filters{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.mc-filter{font:inherit;font-size:11px;padding:7px 12px;border-radius:999px;border:1px solid var(--mc-border);background:rgba(16,29,58,.28);color:var(--mc-muted);cursor:pointer}
+.mc-filter:hover{background:rgba(255,255,255,.12);color:#fff}
+.mc-filter[data-active="true"]{background:rgba(242,246,255,.92);color:#27385f;font-weight:700}
+.mc-cards{display:grid;grid-template-columns:1.05fr 1.05fr .85fr;gap:16px;align-items:stretch}
+.mc-cards[data-filter="alarm"]{grid-template-columns:1fr}
+.mc-cards[data-filter="alarm"] .mc-panel:not([data-kind="alarm"]),
+.mc-cards[data-filter="timer"] .mc-panel:not([data-kind="timer"]),
+.mc-cards[data-filter="tools"] .mc-panel:not([data-kind="tools"]){display:none}
+.mc-cards[data-filter="timer"],.mc-cards[data-filter="tools"]{grid-template-columns:1fr 1fr}
+.mc-cards[data-filter="tools"] .mc-panel[data-kind="tools"]{grid-column:auto}
+.mc-cards[data-filter="timer"] .mc-panel[data-kind="timer"],
+.mc-cards[data-filter="tools"] .mc-panel[data-kind="tools"]{grid-column:span 2;max-width:760px;width:100%}
+.mc-panel{min-height:300px;padding:19px 20px;position:relative;overflow:hidden;display:flex;flex-direction:column}
+.mc-panel[data-kind="alarm"]{grid-column:auto}
+.mc-panelHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;flex:none}
+.mc-panelTitle{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:650}
+.mc-panelTitle svg{width:17px;height:17px;color:#d8e7ff}
+.mc-count{font-size:10.5px;color:var(--mc-muted);font-weight:400;margin-left:3px}
+.mc-iconBtn{width:31px;height:31px;border-radius:10px;border:1px solid var(--mc-border);background:rgba(255,255,255,.06);display:grid;place-items:center;color:#eaf1ff;cursor:pointer}
+.mc-iconBtn:hover{background:rgba(255,255,255,.14)}
+.mc-alarmList{display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:286px;padding-right:2px;scrollbar-width:thin}
+.mc-alarmRow{display:grid;grid-template-columns:4px 32px 1fr auto;gap:10px;align-items:center;padding:10px 10px;border:1px solid rgba(229,238,255,.12);background:rgba(11,23,50,.2);border-radius:14px;cursor:pointer;min-width:0}
+.mc-alarmRow:hover{border-color:rgba(229,238,255,.28);background:rgba(255,255,255,.06)}
+.mc-alarmRow[data-enabled="false"]{opacity:.72}
+.mc-accent{height:40px;border-radius:5px;background:linear-gradient(#b8a9ff,#8fc5ff)}
+.mc-alarmIcon{font-size:17px;text-align:center;color:#dce8ff}
+.mc-alarmMain{min-width:0}
+.mc-alarmTime{font-size:23px;font-weight:350;letter-spacing:-.04em;display:flex;align-items:baseline;gap:4px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mc-alarmTime small{font-size:10.5px;color:var(--mc-muted);letter-spacing:0}
+.mc-alarmMeta{font-size:10px;color:var(--mc-muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-badge{font-size:9.5px;line-height:1.7;padding:0 6px;border-radius:999px;border:1px solid rgba(220,232,255,.3);color:#dbe7ff;margin-left:4px;font-weight:500}
+.mc-badge[data-kind="warn"]{color:#f2c98a;border-color:rgba(242,201,138,.4)}
+.mc-switch{width:42px;height:24px;border-radius:30px;border:1px solid rgba(226,236,255,.25);background:rgba(190,205,236,.2);position:relative;cursor:pointer;flex:none;padding:0}
+.mc-switch:after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;left:3px;top:3px;background:#dce5f7;transition:.2s}
+.mc-switch[data-on="true"]{background:linear-gradient(90deg,#628ed9,#9b8bff);border-color:rgba(205,219,255,.5)}
+.mc-switch[data-on="true"]:after{left:21px;background:#fff}
+.mc-addAlarm{width:100%;margin-top:10px;border:1px dashed rgba(227,238,255,.27);background:rgba(255,255,255,.035);padding:9px;border-radius:12px;color:#e8efff;font:inherit;font-size:10.5px;cursor:pointer;flex:none}
+.mc-addAlarm:hover{background:rgba(255,255,255,.1)}
+.mc-emptyList{padding:26px 8px;text-align:center;font-size:11px;color:var(--mc-muted);border:1px dashed rgba(227,238,255,.18);border-radius:14px}
+.mc-timerBody{display:flex;align-items:center;justify-content:center;gap:24px;flex:1 1 auto;min-height:185px;flex-wrap:wrap}
+.mc-ring{width:172px;height:172px;position:relative;display:grid;place-items:center;flex:none}
+.mc-ring svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
+.mc-ring circle{fill:none;stroke-width:6}
+.mc-ring .track{stroke:rgba(224,236,255,.13)}
+.mc-ring .progress{stroke:#a89aff;stroke-linecap:round;filter:drop-shadow(0 0 7px rgba(167,148,255,.5));transition:stroke-dashoffset .35s linear}
+.mc-ringCenter{text-align:center;position:relative;z-index:1}
+.mc-timerValue{font-size:33px;font-weight:350;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.mc-timerState{font-size:10.5px;color:var(--mc-muted);margin-top:4px;text-align:center}
+.mc-timerInfo{min-width:140px;max-width:210px}
+.mc-timerName{font-size:14px;font-weight:600}
+.mc-timerHint{font-size:10.5px;color:var(--mc-muted);margin-top:7px;line-height:1.55}
+.mc-timerControls{display:flex;gap:7px;margin-top:15px;flex-wrap:wrap}
+.mc-primary,.mc-secondary{height:32px;padding:0 12px;border-radius:11px;border:1px solid var(--mc-border);font:inherit;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.mc-primary{background:rgba(204,214,255,.24);border-color:rgba(217,225,255,.3);color:#fff}
+.mc-primary:hover{background:rgba(204,214,255,.36)}
+.mc-secondary{background:rgba(255,255,255,.04);color:var(--mc-muted)}
+.mc-secondary:hover{background:rgba(255,255,255,.12);color:#fff}
+.mc-timerCards{margin-top:10px;padding-top:10px;border-top:1px solid rgba(224,236,255,.1);display:flex;gap:6px;flex-wrap:wrap;flex:none}
+.mc-timerChip{font:inherit;font-size:10px;padding:5px 8px;border-radius:999px;border:1px solid rgba(224,236,255,.18);background:rgba(255,255,255,.05);color:#e7eeff;cursor:pointer}
+.mc-timerChip:hover{background:rgba(255,255,255,.14)}
+.mc-quickGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;flex:1 1 auto;align-content:center}
+.mc-quick{border:1px solid rgba(228,238,255,.13);background:rgba(11,24,53,.2);border-radius:15px;min-height:78px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font:inherit;font-size:10.5px;color:#e9efff;cursor:pointer;transition:.2s}
+.mc-quick:hover{transform:translateY(-2px);background:rgba(255,255,255,.12);border-color:rgba(218,230,255,.32)}
+.mc-quick svg{width:21px;height:21px;color:#d8e6ff}
+.mc-quick[data-on="true"]{border-color:rgba(169,155,255,.55);background:rgba(169,155,255,.16)}
+.mc-bottom{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.mc-decor{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.mc-petal{position:absolute;width:26px;height:26px;opacity:.42;filter:drop-shadow(0 4px 10px rgba(0,5,20,.25));animation:mcPetalFloat 12s ease-in-out infinite}
+.mc-petal1{left:2%;top:92px;transform:rotate(18deg)}
+.mc-petal2{right:2.2%;top:46%;width:20px;height:20px;animation-delay:-5s;transform:rotate(-25deg)}
+.mc-sparkle{position:absolute;width:18px;height:18px;opacity:.58;filter:drop-shadow(0 0 8px rgba(180,202,255,.45));animation:mcSparkle 5s ease-in-out infinite}
+.mc-sparkle1{right:19%;top:126px}
+.mc-sparkle2{left:8%;bottom:9%;width:13px;height:13px;animation-delay:-2s}
+.mc-ornament{display:flex;justify-content:center;margin:18px 0 2px;opacity:.48;pointer-events:none}
+.mc-ornament img{width:min(520px,72%);height:16px;object-fit:contain}
+@keyframes mcPetalFloat{0%,100%{transform:translate3d(0,0,0) rotate(12deg)}50%{transform:translate3d(10px,16px,0) rotate(38deg)}}
+@keyframes mcSparkle{0%,100%{opacity:.32;transform:scale(.85)}50%{opacity:.75;transform:scale(1.12)}}
+@media(prefers-reduced-motion:reduce){.mc-petal,.mc-sparkle{animation:none}}
+.mc-mini{padding:17px 19px;min-height:130px}
+.mc-stopwatch{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.mc-stopwatchTime{font-size:29px;font-weight:300;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.mc-tipText{font-size:11px;color:var(--mc-muted);margin:5px 0 12px;line-height:1.6}
+.mc-tipNext{font-size:11.5px;color:#dbe7ff;margin:3px 0 8px}
+.mc-themeScrim{position:fixed;inset:0;z-index:19;background:transparent}
+.mc-themePop{position:fixed;right:26px;top:62px;width:270px;padding:14px;z-index:20;display:flex;flex-direction:column;gap:5px}
+.mc-themeChoice{width:100%;display:flex;align-items:center;gap:10px;border:0;background:transparent;color:#fff;padding:7px;border-radius:10px;text-align:left;font:inherit;font-size:11px;cursor:pointer}
+.mc-themeChoice:hover{background:rgba(255,255,255,.1)}
+.mc-themeChoice[data-active="true"]{background:rgba(255,255,255,.13)}
+.mc-swatch{width:42px;height:30px;border-radius:8px;background-size:cover;background-position:center;border:1px solid var(--mc-border);flex:none}
+.mc-themeMore{margin-top:5px;border-top:1px solid rgba(224,236,255,.12);padding-top:8px}
+.mc-scrim{position:fixed;inset:0;z-index:40;background:rgba(4,10,26,.58);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:18px}
+.mc-modal{width:min(460px,100%);max-height:min(86vh,760px);overflow:auto;padding:22px;background:rgba(20,32,62,.94);border:1px solid var(--mc-border);border-radius:20px;box-shadow:0 25px 80px rgba(3,8,23,.7)}
+.mc-modal h3{margin:0 0 15px;font-size:16px}
+.mc-modalHead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:14px}
+.mc-modalSub{font-size:10.5px;color:var(--mc-muted);margin-top:4px;line-height:1.5}
+.mc-modalClose{width:28px;height:28px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--mc-muted);cursor:pointer}
+.mc-modalClose:hover{background:rgba(255,255,255,.1);color:#fff}
+.mc-librarySection{margin-top:14px}
+.mc-libraryLabel{font-size:10px;letter-spacing:.5px;color:var(--mc-muted);margin-bottom:7px;text-transform:uppercase}
+.mc-libraryRow{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid rgba(224,236,255,.12);border-radius:11px;margin-bottom:6px;background:rgba(11,23,50,.2)}
+.mc-libraryMain{flex:1;min-width:0}
+.mc-libraryTitle{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-libraryMeta{font-size:10px;color:var(--mc-muted);margin-top:2px}
+.mc-noiseOptions{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0 14px}
+.mc-noiseType{flex:1;min-width:78px;padding:10px 8px;border:1px solid rgba(224,236,255,.16);border-radius:11px;background:rgba(255,255,255,.04);color:var(--mc-muted);font:inherit;font-size:11px;cursor:pointer}
+.mc-noiseType[data-active="true"]{background:rgba(169,155,255,.2);border-color:rgba(169,155,255,.5);color:#fff}
+.mc-range{width:100%;accent-color:#a99bff;margin:8px 0}
+.mc-toggleLine{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11.5px;color:var(--mc-muted)}
+.mc-hint{font-size:10px;color:var(--mc-muted);line-height:1.5}
+@media(max-width:1280px){.mc-cards{grid-template-columns:1fr 1fr}.mc-panel[data-kind="tools"]{grid-column:span 2}.mc-quickGrid{grid-template-columns:repeat(6,1fr)}.mc-local{flex-basis:320px}.mc-localDial{width:150px;height:150px}.mc-localTime{font-size:46px}.mc-cards[data-filter="alarm"]{grid-template-columns:1fr}.mc-cards[data-filter="timer"],.mc-cards[data-filter="tools"]{grid-template-columns:1fr}}
+@media(max-width:900px){.mc-topbar{height:auto;min-height:60px;padding:10px 16px;flex-wrap:wrap}.mc-brand{font-size:18px}.mc-actions{width:100%;justify-content:flex-start}.mc-subnav{padding:4px 16px 12px;flex-direction:column;align-items:flex-start}.mc-main{padding:0 14px 28px}.mc-world{flex-wrap:wrap;overflow:visible;padding:12px}.mc-local{flex-basis:100%;min-width:0;justify-content:center;padding:8px 0 18px;border-bottom:1px solid rgba(224,236,255,.12)}.mc-city{flex:1 1 30%;max-width:none;min-height:128px;border-left:0;border-top:1px solid rgba(224,236,255,.1)}.mc-addCity{flex:1 1 30%;min-height:128px;border-left:0;border-top:1px solid rgba(224,236,255,.1)}.mc-cards,.mc-bottom{grid-template-columns:1fr}.mc-panel[data-kind="tools"]{grid-column:auto}.mc-quickGrid{grid-template-columns:repeat(3,1fr)}.mc-alarmList{max-height:none}.mc-themePop{right:14px;left:14px;width:auto;top:56px}}
+@media(max-width:520px){.mc-localDial{width:118px;height:118px}.mc-localTime{font-size:40px}.mc-city{flex-basis:44%}.mc-addCity{flex-basis:44%}.mc-segment button{min-width:34px;padding:0 7px}.mc-tab{padding:6px 10px}.mc-ghost{padding:0 9px}.mc-ghost span{display:none}}
+.ac-scrim{background:rgba(4,10,26,.58);backdrop-filter:blur(8px)}
+.ac-dialog{background:rgba(20,32,62,.95);border-color:rgba(220,232,255,.2);border-radius:20px;box-shadow:0 25px 80px rgba(3,8,23,.72)}
+
 .ac-toasts{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:61000;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
 .ac-toast{pointer-events:auto;display:flex;align-items:center;gap:8px;max-width:min(520px,90vw);padding:9px 14px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.28);animation:ac-rise .18s ease}
 .ac-toast[data-kind="error"]{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
@@ -1096,7 +1418,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     const bg = background || DEFAULT_BACKGROUND
     const view = backgroundViewOf(bg)
     let layer
-    if (bg.kind === 'file' && typeof bg.url === 'string' && bg.url !== '') {
+    if ((bg.kind === 'file' || bg.kind === 'wallpaper') && typeof bg.url === 'string' && bg.url !== '') {
       layer = React.createElement('img', {
         className: 'ac-heroBgImg',
         src: bg.url,
@@ -1514,7 +1836,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   let backgroundViewTimer = 0
   function setBackgroundView(patch) {
     const current = ui.data?.background
-    if (current === null || current === undefined || current.kind !== 'file') return
+    if (current === null || current === undefined || (current.kind !== 'file' && current.kind !== 'wallpaper')) return
     const view = Object.assign({}, backgroundViewOf(current), patch)
     localBackgroundViews[backgroundStorageKey(current)] = view
     saveLocalBackgroundViews()
@@ -1568,12 +1890,25 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     cardOrder: [],
     draggingKey: null,
     suppressClickUntil: 0,
+    pageTone: { opacity: 0.95, brightness: 1.25, clockOpacity: 0.45 },
     newMenuOpen: false,
     skew: 0,
+    mcTab: 'clock',
+    mcFilter: 'all',
+    themeOpen: false,
+    timerLibraryOpen: false,
+    noiseOpen: false,
+    stopwatch: { running: false, startAt: 0, elapsedMs: 0 },
+    noise: { type: 'white', volume: 0.35, playing: false },
   }
   Object.assign(ui, readWorldPrefs())
   Object.assign(ui, readCardViewPrefs())
   ui.cardOrder = readCardOrder()
+  ui.pageTone = readPageTone()
+  savePageTone()
+  ui.mcTab = readMcTab()
+  ui.stopwatch = readStopwatch()
+  ui.noise = readNoisePrefs()
   localBackgroundViews = readLocalBackgroundViews()
 
   function emit(patch) {
@@ -1677,6 +2012,162 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     Object.assign(ui, patch)
     saveWorldPrefs()
     emit()
+  }
+
+  function setMcTab(tab) {
+    if (tab !== 'clock' && tab !== 'local' && tab !== 'zones') return
+    ui.mcTab = tab
+    saveMcTab()
+    emit()
+  }
+
+  function setMcFilter(filter) {
+    if (filter !== 'all' && filter !== 'alarm' && filter !== 'timer' && filter !== 'tools') return
+    ui.mcFilter = filter
+    emit()
+  }
+
+  function stopwatchElapsed(sw = ui.stopwatch) {
+    const base = Math.max(0, Number(sw.elapsedMs) || 0)
+    return sw.running ? base + Math.max(0, Date.now() - Number(sw.startAt || Date.now())) : base
+  }
+
+  function toggleStopwatch() {
+    const sw = ui.stopwatch
+    if (sw.running) {
+      ui.stopwatch = { running: false, startAt: 0, elapsedMs: stopwatchElapsed(sw) }
+    } else {
+      ui.stopwatch = { running: true, startAt: Date.now(), elapsedMs: Math.max(0, Number(sw.elapsedMs) || 0) }
+    }
+    saveStopwatch()
+    emit()
+  }
+
+  function resetStopwatch() {
+    ui.stopwatch = { running: false, startAt: 0, elapsedMs: 0 }
+    saveStopwatch()
+    emit()
+  }
+
+  function formatStopwatch(ms) {
+    const total = Math.max(0, Math.floor(ms / 10))
+    const cs = total % 100
+    const sec = Math.floor(total / 100) % 60
+    const min = Math.floor(total / 6000)
+    return pad2(min) + ':' + pad2(sec) + '.' + pad2(cs)
+  }
+
+  let noiseEngine = null
+  function stopNoise() {
+    if (noiseEngine !== null) {
+      try { noiseEngine.source.stop() } catch { /* 已经停止 */ }
+      try { noiseEngine.context.close() } catch { /* 已经关闭 */ }
+      noiseEngine = null
+    }
+    ui.noise = { ...ui.noise, playing: false }
+    emit()
+  }
+
+  function makeNoiseBuffer(context, type) {
+    const length = Math.floor(context.sampleRate * 2)
+    const buffer = context.createBuffer(1, length, context.sampleRate)
+    const data = buffer.getChannelData(0)
+    if (type === 'pink') {
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0
+      for (let i = 0; i < length; i += 1) {
+        const white = Math.random() * 2 - 1
+        b0 = 0.99886 * b0 + white * 0.0555179
+        b1 = 0.99332 * b1 + white * 0.0750759
+        b2 = 0.969 * b2 + white * 0.153852
+        b3 = 0.8665 * b3 + white * 0.3104856
+        b4 = 0.55 * b4 + white * 0.5329522
+        b5 = -0.7616 * b5 - white * 0.016898
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11
+        b6 = white * 0.115926
+      }
+    } else if (type === 'brown') {
+      let last = 0
+      for (let i = 0; i < length; i += 1) {
+        const white = Math.random() * 2 - 1
+        last = (last + 0.02 * white) / 1.02
+        data[i] = last * 3.5
+      }
+    } else {
+      for (let i = 0; i < length; i += 1) data[i] = (Math.random() * 2 - 1) * 0.35
+    }
+    return buffer
+  }
+
+  function startNoise() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      if (!Ctx) {
+        toast('当前环境不支持 Web Audio', 'error')
+        return
+      }
+      if (noiseEngine !== null) {
+        try { noiseEngine.source.stop() } catch { /* 已经停止 */ }
+        try { noiseEngine.context.close() } catch { /* 已经关闭 */ }
+        noiseEngine = null
+      }
+      const context = new Ctx()
+      const source = context.createBufferSource()
+      source.buffer = makeNoiseBuffer(context, ui.noise.type)
+      source.loop = true
+      const gain = context.createGain()
+      gain.gain.value = ui.noise.volume
+      source.connect(gain)
+      gain.connect(context.destination)
+      source.start()
+      noiseEngine = { context, source, gain }
+      ui.noise = { ...ui.noise, playing: true }
+      emit()
+    } catch (error) {
+      toast(error?.message || '白噪音启动失败', 'error')
+    }
+  }
+
+  function setNoiseType(type) {
+    ui.noise = { ...ui.noise, type }
+    saveNoisePrefs()
+    if (ui.noise.playing) {
+      const wasPlaying = true
+      if (noiseEngine !== null) {
+        try { noiseEngine.source.stop() } catch { /* 忽略 */ }
+        try { noiseEngine.context.close() } catch { /* 忽略 */ }
+        noiseEngine = null
+      }
+      ui.noise = { ...ui.noise, playing: false }
+      if (wasPlaying) startNoise()
+    } else emit()
+  }
+
+  function setNoiseVolume(volume) {
+    ui.noise = { ...ui.noise, volume: clamp(Number(volume), 0, 1) }
+    saveNoisePrefs()
+    if (noiseEngine !== null) {
+      try { noiseEngine.gain.gain.value = ui.noise.volume } catch { /* 忽略 */ }
+    }
+    emit()
+  }
+
+  async function startFocus(minutes = 25) {
+    return timerAction('start', {
+      minutes,
+      label: '专注时段',
+      sound: { kind: 'builtin', id: 'chime' },
+      remindBeforeMinutes: 0,
+    }, '专注计时已开始')
+  }
+
+  async function applyTheme(wallpaperId) {
+    try {
+      await rpc('/background', { kind: 'wallpaper', id: wallpaperId })
+      ui.themeOpen = false
+      toast('背景主题已切换')
+    } catch (error) {
+      toast(error?.message || String(error), 'error')
+    }
   }
 
   function setCardFilter(filter) {
@@ -2112,6 +2603,27 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
           emit()
           return
         }
+        if (event.key === PAGE_TONE_KEY) {
+          ui.pageTone = readPageTone()
+          emit()
+          return
+        }
+        if (event.key === MC_TAB_KEY) {
+          ui.mcTab = readMcTab()
+          emit()
+          return
+        }
+        if (event.key === STOPWATCH_KEY) {
+          ui.stopwatch = readStopwatch()
+          emit()
+          return
+        }
+        if (event.key === NOISE_KEY) {
+          const prefs = readNoisePrefs()
+          ui.noise = { ...ui.noise, type: prefs.type, volume: prefs.volume }
+          emit()
+          return
+        }
         if (event.key !== WORLD_KEY) return
         const prefs = readWorldPrefs()
         ui.worldZones = prefs.worldZones
@@ -2265,6 +2777,47 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     return svg(size,
       React.createElement('path', { d: 'M4 10a8 8 0 1 1 2.4 5.7' }),
       React.createElement('path', { d: 'M4 4.5V10h5.5' }))
+  }
+
+  function IconGlobe({ size = 16 }) {
+    return svg(size,
+      React.createElement('circle', { cx: 12, cy: 12, r: 9 }),
+      React.createElement('path', { d: 'M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18' }))
+  }
+
+  function IconStopwatch({ size = 16 }) {
+    return svg(size,
+      React.createElement('circle', { cx: 12, cy: 13, r: 8 }),
+      React.createElement('path', { d: 'M12 5V2M9 2h6M12 13l3-3' }))
+  }
+
+  function IconFocus({ size = 16 }) {
+    return svg(size,
+      React.createElement('path', { d: 'M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3' }),
+      React.createElement('path', { d: 'M8 8h8v8H8z' }))
+  }
+
+  function IconPalette({ size = 16 }) {
+    return svg(size,
+      React.createElement('path', { d: 'M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 1.3-3.1 1.8 1.8 0 0 1 1.3-3.1H18a3 3 0 0 0 3-3c0-4.9-4-8.8-9-8.8Z' }),
+      React.createElement('circle', { cx: 7.5, cy: 10, r: 1 }),
+      React.createElement('circle', { cx: 10, cy: 6.8, r: 1 }),
+      React.createElement('circle', { cx: 15, cy: 7.5, r: 1 }),
+      React.createElement('circle', { cx: 17, cy: 11, r: 1 }))
+  }
+
+  function IconGrid({ size = 16 }) {
+    return svg(size,
+      React.createElement('rect', { x: 3, y: 3, width: 7, height: 7, rx: 2 }),
+      React.createElement('rect', { x: 14, y: 3, width: 7, height: 7, rx: 2 }),
+      React.createElement('rect', { x: 3, y: 14, width: 7, height: 7, rx: 2 }),
+      React.createElement('rect', { x: 14, y: 14, width: 7, height: 7, rx: 2 }))
+  }
+
+  function IconVolumeX({ size = 16 }) {
+    return svg(size,
+      React.createElement('path', { d: 'M11 5 6.5 9H3v6h3.5L11 19V5Z' }),
+      React.createElement('path', { d: 'm16 9 5 6m0-6-5 6' }))
   }
 
   // -------------------------------------------------------------------------
@@ -3238,12 +3791,15 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
     const hourAngle = ((parts.h % 12) + parts.min / 60 + parts.s / 3600) * 30
     const minuteAngle = (parts.min + parts.s / 60) * 6
     const secondAngle = parts.s * 6
+    const dialId = 'acdial-' + String(zone).replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + (mini ? 'm' : 'l')
+    const faceId = dialId + '-face'
+    const shineId = dialId + '-shine'
 
     const ticks = []
     for (let i = 0; i < 60; i += mini ? 5 : 1) {
       const angle = i * 6
       const major = i % 5 === 0
-      const inner = point(angle, major ? 83 : 87)
+      const inner = point(angle, major ? 82 : 87)
       const outer = point(angle, 94)
       ticks.push(React.createElement('line', {
         key: 't' + i,
@@ -3268,10 +3824,31 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       y: item.y,
     }, item.value))
 
-    const hour = point(hourAngle, 46)
-    const minute = point(minuteAngle, 66)
-    const second = point(secondAngle, 78)
-    const secondTail = point(secondAngle + 180, 16)
+    const hour = point(hourAngle, 48)
+    const minute = point(minuteAngle, 68)
+    const second = point(secondAngle, 80)
+    const secondTail = point(secondAngle + 180, 18)
+
+    const dialDefs = React.createElement('defs', null,
+      React.createElement('radialGradient', {
+        id: faceId,
+        cx: '50%',
+        cy: '36%',
+        r: '72%',
+      },
+        React.createElement('stop', { offset: '0%', stopColor: '#2c3a52', stopOpacity: '1' }),
+        React.createElement('stop', { offset: '58%', stopColor: '#141e2d', stopOpacity: '1' }),
+        React.createElement('stop', { offset: '100%', stopColor: '#070b11', stopOpacity: '1' })),
+      React.createElement('linearGradient', {
+        id: shineId,
+        x1: '0%',
+        y1: '0%',
+        x2: '0%',
+        y2: '100%',
+      },
+        React.createElement('stop', { offset: '0%', stopColor: '#ffffff', stopOpacity: '.15' }),
+        React.createElement('stop', { offset: '55%', stopColor: '#ffffff', stopOpacity: '.025' }),
+        React.createElement('stop', { offset: '100%', stopColor: '#ffffff', stopOpacity: '0' })))
 
     return React.createElement('svg', {
       className: 'ac-dial',
@@ -3284,14 +3861,33 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       'data-mini': mini ? 'true' : 'false',
       focusable: false,
     },
-      React.createElement('circle', { className: 'ac-dialFace', cx: 100, cy: 100, r: 96 }),
+      dialDefs,
+      React.createElement('circle', { className: 'ac-dialBezel', cx: 100, cy: 100, r: 98 }),
+      React.createElement('circle', {
+        className: 'ac-dialFace',
+        cx: 100,
+        cy: 100,
+        r: 94,
+        fill: 'url(#' + faceId + ')',
+      }),
+      React.createElement('circle', { className: 'ac-dialInnerRing', cx: 100, cy: 100, r: 86 }),
+      React.createElement('ellipse', {
+        className: 'ac-dialGlass',
+        cx: 100,
+        cy: 50,
+        rx: 67,
+        ry: 36,
+        fill: 'url(#' + shineId + ')',
+      }),
       ticks,
       numerals,
       React.createElement('line', { className: 'ac-dialHour', x1: 100, y1: 100, x2: hour.x, y2: hour.y }),
       React.createElement('line', { className: 'ac-dialMinute', x1: 100, y1: 100, x2: minute.x, y2: minute.y }),
       showSeconds ? React.createElement('line', { className: 'ac-dialSecond', x1: secondTail.x, y1: secondTail.y, x2: second.x, y2: second.y }) : null,
-      React.createElement('circle', { className: 'ac-dialCenter', cx: 100, cy: 100, r: 4.6 }),
-      React.createElement('circle', { className: 'ac-dialCenterHole', cx: 100, cy: 100, r: 1.9 }))
+      showSeconds ? React.createElement('circle', { className: 'ac-dialSecondTail', cx: secondTail.x, cy: secondTail.y, r: 2.2 }) : null,
+      React.createElement('circle', { className: 'ac-dialCenterCap', cx: 100, cy: 100, r: 6.4 }),
+      React.createElement('circle', { className: 'ac-dialCenter', cx: 100, cy: 100, r: 3.4 }),
+      React.createElement('circle', { className: 'ac-dialCenterHole', cx: 100, cy: 100, r: 1.2 }))
   }
 
   function WorldClockView() {
@@ -4037,6 +4633,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
   function BackgroundDialog() {
     useStore()
     const data = ui.data
+    const pageTone = ui.pageTone
     const fileRef = React.useRef(null)
     const current = data?.background || DEFAULT_BACKGROUND
     const currentView = backgroundViewOf(current)
@@ -4140,7 +4737,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       React.createElement('div', { className: 'ac-dialogHead' },
         React.createElement('div', null,
           React.createElement('div', { className: 'ac-dialogTitle' }, '页面背景与图片素材'),
-          React.createElement('div', { className: 'ac-dialogSub' }, '管理已上传图片，并选择整个面板的页面背景；卡片使用统一的玻璃材质，不再单张配图。')),
+          React.createElement('div', { className: 'ac-dialogSub' }, '管理图片并调整整页背景：铺满/适应、亮度、不透明度都在这里；卡片保留自己的渐变/图片。')),
         React.createElement('button', {
           type: 'button',
           className: 'ac-iconBtn ac-dialogClose',
@@ -4151,7 +4748,58 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
 
       React.createElement('div', { className: 'ac-bgPreview' },
         React.createElement(BackgroundLayer, { background: current })),
-      current.kind === 'file'
+      React.createElement('div', { className: 'ac-bgControls', style: { marginTop: 10 } },
+        React.createElement('div', { className: 'ac-bgControlRow' },
+          React.createElement('span', { className: 'ac-bgControlLabel' }, '背景亮度'),
+          React.createElement('input', {
+            type: 'range', min: 50, max: 140, step: 1,
+            value: Math.round(pageTone.brightness * 100),
+            'aria-label': '背景亮度',
+            onChange: (event) => {
+              ui.pageTone = { ...ui.pageTone, brightness: Number(event.target.value) / 100 }
+              savePageTone()
+              emit()
+            },
+          }),
+          React.createElement('span', { className: 'ac-bgControlValue' }, Math.round(pageTone.brightness * 100) + '%')),
+        React.createElement('div', { className: 'ac-bgControlRow' },
+          React.createElement('span', { className: 'ac-bgControlLabel' }, '不透明度'),
+          React.createElement('input', {
+            type: 'range', min: 20, max: 100, step: 1,
+            value: Math.round(pageTone.opacity * 100),
+            'aria-label': '背景不透明度',
+            onChange: (event) => {
+              ui.pageTone = { ...ui.pageTone, opacity: Number(event.target.value) / 100 }
+              savePageTone()
+              emit()
+            },
+          }),
+          React.createElement('span', { className: 'ac-bgControlValue' }, Math.round(pageTone.opacity * 100) + '%')),
+        React.createElement('div', { className: 'ac-bgControlRow' },
+          React.createElement('span', { className: 'ac-bgControlLabel' }, '主内容玻璃不透明度'),
+          React.createElement('input', {
+            type: 'range', min: 20, max: 100, step: 1,
+            value: Math.round(pageTone.clockOpacity * 100),
+            'aria-label': '主内容玻璃不透明度',
+            onChange: (event) => {
+              ui.pageTone = { ...ui.pageTone, clockOpacity: Number(event.target.value) / 100 }
+              savePageTone()
+              emit()
+            },
+          }),
+          React.createElement('span', { className: 'ac-bgControlValue' }, Math.round(pageTone.clockOpacity * 100) + '%')),
+        React.createElement('div', { className: 'ac-bgControlFoot' },
+          React.createElement('span', { className: 'ac-hint' }, '背景不模糊，只调整明暗；玻璃不透明度作用于世界钟、闹钟、倒计时、工具和底部卡片。'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ac-ghost',
+            onClick: () => {
+              ui.pageTone = { opacity: 0.95, brightness: 1.25, clockOpacity: 0.45 }
+              savePageTone()
+              emit()
+            },
+          }, '重置亮度/透明度'))),
+      (current.kind === 'file' || current.kind === 'wallpaper')
         ? React.createElement('div', { className: 'ac-bgControls' },
           React.createElement('div', { className: 'ac-bgControlRow' },
             React.createElement('span', { className: 'ac-bgControlLabel' }, '水平位置'),
@@ -4181,19 +4829,24 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
             }),
             React.createElement('span', { className: 'ac-bgControlValue' }, Math.round(currentView.zoom) + '%')),
           React.createElement('div', { className: 'ac-bgControlFoot' },
-            React.createElement('label', { className: 'ac-check' },
-              React.createElement('input', {
-                type: 'checkbox',
-                checked: currentView.fit === 'contain',
-                onChange: (event) => setBackgroundView({ fit: event.target.checked ? 'contain' : 'cover' }),
-              }),
-              '完整显示整张图（可能留白）'),
+            React.createElement('div', { className: 'ac-fitSwitch', role: 'group', 'aria-label': '背景铺法' },
+              React.createElement('button', {
+                type: 'button',
+                'data-active': currentView.fit === 'cover' ? 'true' : 'false',
+                onClick: () => setBackgroundView({ fit: 'cover' }),
+              }, '铺满'),
+              React.createElement('button', {
+                type: 'button',
+                'data-active': currentView.fit === 'contain' ? 'true' : 'false',
+                onClick: () => setBackgroundView({ fit: 'contain' }),
+              }, '适应')),
+            React.createElement('span', { className: 'ac-hint' }, '铺满会裁切填满；适应可能留白。'),
             React.createElement('button', {
               type: 'button',
               className: 'ac-ghost',
               onClick: () => setBackgroundView({ x: 50, y: 50, zoom: 100, fit: 'cover' }),
             }, '重置构图')))
-        : React.createElement('div', { className: 'ac-hint' }, '默认渐变背景不需要调整取景；上传图片后可以调位置、缩放和完整显示。'),
+        : React.createElement('div', { className: 'ac-hint' }, '默认渐变背景不需要调整取景；上传图片后可以调位置、缩放和铺满/适应。'),
 
       React.createElement('div', { className: 'ac-divider' }),
       React.createElement('div', { className: 'ac-fieldLabel', style: { marginBottom: 8 } }, '内置渐变'),
@@ -4447,31 +5100,27 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         React.createElement('div', { className: 'ac-sectionActions' },
           React.createElement('button', {
             type: 'button',
-            className: 'ac-chip',
-            'data-active': ui.clockHour12 ? 'false' : 'true',
-            'aria-pressed': ui.clockHour12 ? 'false' : 'true',
-            onClick: () => setClockPref({ clockHour12: false }),
-          }, '24H'),
-          React.createElement('button', {
-            type: 'button',
-            className: 'ac-chip',
-            'data-active': ui.clockHour12 ? 'true' : 'false',
-            'aria-pressed': ui.clockHour12 ? 'true' : 'false',
-            onClick: () => setClockPref({ clockHour12: true }),
-          }, '12H'),
+            className: 'ac-formatSwitch',
+            role: 'switch',
+            'aria-checked': ui.clockHour12 ? 'true' : 'false',
+            title: '切换 24 / 12 小时制',
+            onClick: () => setClockPref({ clockHour12: !ui.clockHour12 }),
+          },
+            React.createElement('span', { className: 'ac-formatOption', 'data-active': ui.clockHour12 ? 'false' : 'true' }, '24H'),
+            React.createElement('span', { className: 'ac-formatTrack' },
+              React.createElement('span', { className: 'ac-formatKnob' })),
+            React.createElement('span', { className: 'ac-formatOption', 'data-active': ui.clockHour12 ? 'true' : 'false' }, '12H')),
           React.createElement('button', {
             type: 'button',
             className: 'ac-chip',
             'data-active': ui.clockSeconds ? 'true' : 'false',
             'aria-pressed': ui.clockSeconds ? 'true' : 'false',
             onClick: () => setClockPref({ clockSeconds: !ui.clockSeconds }),
-          }, '秒'),
-          React.createElement('button', {
-            type: 'button',
-            className: 'ac-ghost',
-            onClick: openCityPicker,
-          }, React.createElement(IconPlus, { size: 13 }), '添加时区'))),
-      React.createElement('section', { className: 'ac-clockBoard' },
+          }, '秒'))),
+      React.createElement('section', {
+        className: 'ac-clockBoard',
+        style: { '--ac-clock-alpha': String(ui.pageTone.clockOpacity) },
+      },
         React.createElement('div', { className: 'ac-clockLocal' },
           React.createElement('div', { className: 'ac-clockLocalDial' },
             React.createElement(ClockFace, {
@@ -4492,24 +5141,14 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
             React.createElement('div', { className: 'ac-clockLocalDate' },
               localParts.m + ' 月 ' + localParts.d + ' 日 · 周' + WEEK[localParts.weekday]),
             React.createElement('div', { className: 'ac-clockLocalGmt' }, offsetOf('local', now) + ' · ' + LOCAL_ZONE))),
-        React.createElement('div', { className: 'ac-clockZones' },
-          zones.length === 0
-            ? React.createElement('button', {
-              type: 'button',
-              className: 'ac-clockEmpty',
-              onClick: openCityPicker,
-            },
-              React.createElement('span', { className: 'ac-clockAddPlus' }, '+'),
-              React.createElement('span', null, '添加时区，和本地并排对比'))
-            : React.createElement(React.Fragment, null,
-              zoneCards,
-              React.createElement('button', {
-                type: 'button',
-                className: 'ac-clockAdd',
-                onClick: openCityPicker,
-              },
-                React.createElement('span', { className: 'ac-clockAddPlus' }, '+'),
-                React.createElement('span', null, '添加时区'))))))
+        React.createElement('div', { className: 'ac-clockZones' }, zoneCards),
+        React.createElement('button', {
+          type: 'button',
+          className: 'ac-clockAdd',
+          onClick: openCityPicker,
+        },
+          React.createElement('span', { className: 'ac-clockAddPlus' }, '+'),
+          React.createElement('span', null, '添加时区'))))
   }
 
   function HomeView() {
@@ -4704,10 +5343,36 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
         React.createElement('div', { className: 'ac-emptyTitle' }, '这个筛选下没有内容'),
         React.createElement('div', { className: 'ac-emptyHint' }, '切换上面的筛选看看，或者新建一个。'))
 
+    const newCardTile = React.createElement('div', { className: 'ac-newCardWrap', key: 'new-card' },
+      React.createElement('button', {
+        type: 'button',
+        className: 'ac-newCard',
+        onClick: toggleNewMenu,
+        'aria-haspopup': 'menu',
+        'aria-expanded': ui.newMenuOpen ? 'true' : 'false',
+      },
+        React.createElement('span', { className: 'ac-newCardPlus' }, '+'),
+        React.createElement('span', { className: 'ac-newCardLabel' }, '新建'),
+        React.createElement('span', { className: 'ac-newCardHint' }, '闹钟 / 倒计时')),
+      ui.newMenuOpen ? React.createElement('div', {
+        className: 'ac-newMenu ac-newCardMenu',
+        role: 'menu',
+      },
+        React.createElement('button', {
+          type: 'button',
+          role: 'menuitem',
+          onClick: openAlarm,
+        }, React.createElement(IconBell, { size: 14 }), '新建闹钟'),
+        React.createElement('button', {
+          type: 'button',
+          role: 'menuitem',
+          onClick: openCard,
+        }, React.createElement(IconTimer, { size: 14 }), '新建倒计时卡片')) : null)
+
     return React.createElement(React.Fragment, null,
       React.createElement(ClockSection),
       React.createElement('div', { className: 'ac-sectionHead ac-cardsHead' },
-        React.createElement('span', { className: 'ac-sectionTitle' }, '我的卡片'),
+        React.createElement('span', { className: 'ac-sectionTitle' }, '卡片时刻'),
         React.createElement('span', { className: 'ac-sectionHint' }, counts.all + ' 个'),
         React.createElement('div', { className: 'ac-filters' },
           CARD_FILTERS.map(([value, label]) => React.createElement('button', {
@@ -4732,107 +5397,655 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
               'data-active': size === value ? 'true' : 'false',
               'aria-pressed': size === value ? 'true' : 'false',
               onClick: () => setCardSize(value),
-            }, label))),
-          React.createElement('div', { className: 'ac-newWrap' },
-            React.createElement('button', {
-              type: 'button',
-              className: 'ac-primary',
-              onClick: toggleNewMenu,
-            }, React.createElement(IconPlus, { size: 14 }), '新建'),
-            ui.newMenuOpen ? React.createElement('div', { className: 'ac-newMenu', role: 'menu' },
-              React.createElement('button', {
-                type: 'button',
-                role: 'menuitem',
-                onClick: openAlarm,
-              }, React.createElement(IconBell, { size: 14 }), '新建闹钟'),
-              React.createElement('button', {
-                type: 'button',
-                role: 'menuitem',
-                onClick: openCard,
-              }, React.createElement(IconTimer, { size: 14 }), '新建倒计时卡片')) : null))),
+            }, label))))),
       nodes.length === 0
         ? emptyNode
-        : React.createElement('div', { className: 'ac-cardGrid', 'data-size': size }, nodes),
+        : React.createElement('div', { className: 'ac-cardGrid', 'data-size': size }, nodes.concat(newCardTile)),
       ui.newMenuOpen ? React.createElement('div', {
         className: 'ac-menuScrim',
         onClick: () => { ui.newMenuOpen = false; emit() },
       }) : null)
   }
 
+  // =========================================================================
+  // 1.0 Moonlit dashboard
+  // =========================================================================
+
+  const MC_FILTERS = [['all', '全部'], ['alarm', '闹钟'], ['timer', '倒计时'], ['tools', '工具']]
+  const MC_TABS = [['clock', '时钟'], ['local', '本地大表盘'], ['zones', '其他时区对照']]
+  const MC_NOISE_TYPES = [['white', '白噪音'], ['pink', '粉噪音'], ['brown', '棕噪音']]
+
+  function mcAlarmTime(value, hour12) {
+    const [h, m] = String(value || '00:00').split(':').map(Number)
+    if (!hour12) return { main: String(value || '00:00'), suffix: '' }
+    return { main: pad2(h % 12 || 12) + ':' + pad2(m), suffix: h >= 12 ? 'PM' : 'AM' }
+  }
+
+  function mcScroll(id) {
+    try {
+      const node = typeof document !== 'undefined' ? document.getElementById(id) : null
+      if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } catch { /* 忽略 */ }
+  }
+
+  function McSwitch({ checked, label, onChange }) {
+    return React.createElement('button', {
+      type: 'button',
+      className: 'mc-switch',
+      role: 'switch',
+      'aria-checked': checked ? 'true' : 'false',
+      'aria-label': label,
+      'data-on': checked ? 'true' : 'false',
+      onClick: (event) => { event.stopPropagation(); onChange(!checked) },
+    })
+  }
+
+  function McAlarmRow({ alarm, now, hour12, onOpen, onToggle }) {
+    const zone = alarm.zone || 'local'
+    const zoneInfo = cityInfo(zone)
+    const time = mcAlarmTime(alarm.time, hour12)
+    const meta = [
+      alarm.label,
+      alarm.repeatLabel,
+      zone === 'local' ? null : zoneInfo.name,
+      alarm.remindBeforeMinutes > 0 ? '提前 ' + alarm.remindBeforeMinutes + ' 分钟' : null,
+    ].filter(Boolean).join(' · ')
+    const missed = alarm.missedAt !== null && alarm.missedAt !== undefined
+    const next = alarm.enabled && alarm.nextAt !== null && alarm.nextAt !== undefined
+      ? remainingText(alarm.nextAt - now)
+      : null
+    return React.createElement('div', {
+      className: 'mc-alarmRow',
+      'data-enabled': alarm.enabled ? 'true' : 'false',
+      role: 'button',
+      tabIndex: 0,
+      'aria-label': '闹钟 ' + alarm.time + ' ' + alarm.label,
+      onClick: onOpen,
+      onKeyDown: (event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen() }
+      },
+    },
+      React.createElement('span', {
+        className: 'mc-accent',
+        style: { background: alarm.enabled ? 'linear-gradient(#b8a9ff,#8fc5ff)' : 'rgba(166,182,214,.5)' },
+      }),
+      React.createElement('span', { className: 'mc-alarmIcon' }, alarm.enabled ? '☀' : '☾'),
+      React.createElement('div', { className: 'mc-alarmMain' },
+        React.createElement('div', { className: 'mc-alarmTime' },
+          time.main,
+          time.suffix === '' ? null : React.createElement('small', null, time.suffix),
+          missed ? React.createElement('span', { className: 'mc-badge', 'data-kind': 'warn' }, '已错过') : null,
+          next !== null ? React.createElement('span', { className: 'mc-badge' }, next) : null),
+        React.createElement('div', { className: 'mc-alarmMeta' }, meta)),
+      React.createElement(McSwitch, {
+        checked: alarm.enabled,
+        label: (alarm.enabled ? '关闭' : '开启') + '「' + alarm.label + '」',
+        onChange: (nextValue) => onToggle(nextValue),
+      }))
+  }
+
+  function McWorldPanel({ data, now }) {
+    useStore()
+    const zones = ui.worldZones
+    const localParts = zoneParts('local', now)
+    const localClock = formatClock(localParts, ui.clockHour12, ui.clockSeconds)
+    const localInfo = cityInfo('local')
+    return React.createElement('section', { className: 'mc-world mc-glass', id: 'mc-world', 'aria-label': '世界时钟' },
+      React.createElement('div', { className: 'mc-local' },
+        React.createElement('div', { className: 'mc-localDial' },
+          React.createElement(ClockFace, {
+            now, zone: 'local', size: 170, hour12: ui.clockHour12, showSeconds: ui.clockSeconds,
+          })),
+        React.createElement('div', { className: 'mc-localInfo' },
+          React.createElement('div', { className: 'mc-eyebrow' },
+            '⌖ 本地 · ' + localInfo.name,
+            React.createElement('span', { className: 'mc-badge' }, '默认')),
+          React.createElement('div', { className: 'mc-localTime' },
+            localClock.main,
+            localClock.seconds !== '' ? React.createElement('small', null, localClock.seconds) : null,
+            localClock.suffix !== '' ? React.createElement('small', null, localClock.suffix) : null),
+          React.createElement('div', { className: 'mc-localDate' },
+            localParts.m + '月' + localParts.d + '日 · 周' + WEEK[localParts.weekday]),
+          React.createElement('div', { className: 'mc-localZone' },
+            offsetOf('local', now) + ' · ' + LOCAL_ZONE))),
+      zones.map((zone) => {
+        const info = cityInfo(zone)
+        const parts = zoneParts(zone, now)
+        const clock = formatClock(parts, ui.clockHour12, false)
+        return React.createElement('div', { className: 'mc-city', key: zone },
+          React.createElement('div', { className: 'mc-cityName' }, info.name),
+          React.createElement('div', { className: 'mc-cityDial' },
+            React.createElement(ClockFace, {
+              now, zone, size: 74, mini: true, hour12: ui.clockHour12, showSeconds: false,
+            })),
+          React.createElement('div', { className: 'mc-cityTime' },
+            clock.main,
+            clock.suffix === '' ? null : React.createElement('small', { style: { fontSize: 10, marginLeft: 3 } }, clock.suffix)),
+          React.createElement('div', { className: 'mc-cityDate' }, parts.m + '/' + parts.d + ' 周' + WEEK[parts.weekday]),
+          React.createElement('div', { className: 'mc-cityZone' }, offsetOf(zone, now)),
+          React.createElement('button', {
+            type: 'button',
+            className: 'mc-cityRemove',
+            title: '移除 ' + info.name,
+            'aria-label': '移除 ' + info.name,
+            onClick: (event) => { event.stopPropagation(); removeWorldClock(zone) },
+          }, React.createElement(IconClose, { size: 11 })))
+      }),
+      React.createElement('button', {
+        type: 'button',
+        className: 'mc-addCity',
+        onClick: openCityPicker,
+      },
+        React.createElement('span', { className: 'mc-addCircle' }, '+'),
+        React.createElement('span', null, '添加时区')))
+  }
+
+  function McStopwatchCard() {
+    useStore()
+    const [, force] = React.useState(0)
+    React.useEffect(() => {
+      if (!ui.stopwatch.running) return undefined
+      const timer = setInterval(() => force((n) => n + 1), 40)
+      return () => clearInterval(timer)
+    }, [ui.stopwatch.running, ui.stopwatch.startAt])
+    return React.createElement('article', { className: 'mc-mini mc-glass', id: 'mc-stopwatch' },
+      React.createElement('div', { className: 'mc-panelHead' },
+        React.createElement('div', { className: 'mc-panelTitle' },
+          React.createElement(IconStopwatch, { size: 17 }),
+          '秒表'),
+        React.createElement('span', { className: 'mc-count' }, '精确计时')),
+      React.createElement('div', { className: 'mc-stopwatch' },
+        React.createElement('div', { className: 'mc-stopwatchTime' }, formatStopwatch(stopwatchElapsed())),
+        React.createElement('div', { className: 'mc-timerControls' },
+          React.createElement('button', {
+            type: 'button', className: 'mc-primary', onClick: toggleStopwatch,
+          }, ui.stopwatch.running ? React.createElement(IconPause, { size: 12 }) : React.createElement(IconPlay, { size: 12 }),
+            ui.stopwatch.running ? '暂停' : (ui.stopwatch.elapsedMs > 0 ? '继续' : '开始')),
+          React.createElement('button', {
+            type: 'button', className: 'mc-secondary', onClick: resetStopwatch,
+          }, React.createElement(IconRestore, { size: 12 }), '重置'))))
+  }
+
+  function McTipCard({ alarms, now }) {
+    const next = alarms.filter((alarm) => alarm.enabled && alarm.nextAt !== null && alarm.nextAt !== undefined)
+      .sort((a, b) => a.nextAt - b.nextAt)[0] || null
+    return React.createElement('article', { className: 'mc-mini mc-glass' },
+      React.createElement('div', { className: 'mc-panelHead' },
+        React.createElement('div', { className: 'mc-panelTitle' },
+          React.createElement(IconClock, { size: 17 }),
+          '今日提示'),
+        React.createElement('span', { className: 'mc-count' }, '轻量提醒')),
+      React.createElement('p', { className: 'mc-tipText' }, '把重要的时间留给重要的事。'),
+      next === null
+        ? null
+        : React.createElement('div', { className: 'mc-tipNext' },
+            '下一个：' + hm(next.nextAt) + ' · ' + next.label),
+      React.createElement('button', {
+        type: 'button',
+        className: 'mc-secondary',
+        onClick: () => { startFocus(25) },
+      }, '开启 25 分钟专注'))
+  }
+
+  function McThemePopover({ data }) {
+    const wallpapers = Array.isArray(data?.wallpapers) ? data.wallpapers : []
+    const current = data?.background
+    return React.createElement(React.Fragment, null,
+      React.createElement('div', {
+        className: 'mc-themeScrim',
+        onClick: () => { ui.themeOpen = false; emit() },
+      }),
+      React.createElement('div', { className: 'mc-themePop mc-glass', role: 'dialog', 'aria-label': '背景主题' },
+        React.createElement('div', { className: 'mc-panelTitle', style: { padding: '3px 6px 9px' } },
+          React.createElement(IconPalette, { size: 16 }), '选择背景主题'),
+        wallpapers.length === 0
+          ? React.createElement('div', { className: 'mc-hint', style: { padding: '2px 6px 8px' } }, '内置壁纸需要重启 DSH 更新 Host 后可用。')
+          : null,
+        wallpapers.map((paper) => React.createElement('button', {
+          key: paper.id,
+          type: 'button',
+          className: 'mc-themeChoice',
+          'data-active': current?.kind === 'wallpaper' && current.id === paper.id ? 'true' : 'false',
+          onClick: () => { applyTheme(paper.id) },
+        },
+          React.createElement('span', { className: 'mc-swatch', style: { backgroundImage: 'url("' + paper.thumb + '")' } }),
+          React.createElement('span', null, paper.name))),
+        React.createElement('button', {
+          type: 'button',
+          className: 'mc-themeChoice mc-themeMore',
+          onClick: () => { ui.themeOpen = false; ui.backgroundOpen = true; emit() },
+        }, React.createElement(IconImage, { size: 15 }), '更多图片 / 上传')))
+  }
+
+  function McLibraryDialog({ data, now }) {
+    useStore()
+    const timers = Array.isArray(data?.timers) ? data.timers.filter((timer) => timer.fired !== true) : []
+    const cards = Array.isArray(data?.timerCards) ? data.timerCards : []
+    return React.createElement('div', {
+      className: 'mc-scrim',
+      onMouseDown: (event) => {
+        if (event.target === event.currentTarget) { ui.timerLibraryOpen = false; emit() }
+      },
+    }, React.createElement('div', { className: 'mc-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '计时器' },
+      React.createElement('div', { className: 'mc-modalHead' },
+        React.createElement('div', null,
+          React.createElement('h3', { style: { margin: 0 } }, '计时器'),
+          React.createElement('div', { className: 'mc-modalSub' }, '进行中的倒计时与可复用计时卡。')),
+        React.createElement('button', {
+          type: 'button', className: 'mc-modalClose', 'aria-label': '关闭',
+          onClick: () => { ui.timerLibraryOpen = false; emit() },
+        }, React.createElement(IconClose, { size: 15 }))),
+      React.createElement('div', { className: 'mc-librarySection' },
+        React.createElement('div', { className: 'mc-libraryLabel' }, '进行中'),
+        timers.length === 0
+          ? React.createElement('div', { className: 'mc-hint' }, '目前没有运行中的倒计时。')
+          : timers.map((timer) => React.createElement('div', { className: 'mc-libraryRow', key: timer.id },
+            React.createElement('div', { className: 'mc-libraryMain' },
+              React.createElement('div', { className: 'mc-libraryTitle' }, timer.label),
+              React.createElement('div', { className: 'mc-libraryMeta' },
+                durationClock(timerRemaining(timer, now)) + (timer.paused ? ' · 已暂停' : ' · 进行中'))),
+            React.createElement('button', {
+              type: 'button', className: 'mc-secondary',
+              onClick: () => timerAction(timer.paused ? 'resume' : 'pause', { id: timer.id }, timer.paused ? '已继续' : '已暂停'),
+            }, timer.paused ? '继续' : '暂停'),
+            React.createElement('button', {
+              type: 'button', className: 'mc-secondary',
+              onClick: () => timerAction('cancel', { id: timer.id }, '已取消倒计时'),
+            }, '取消')))),
+      React.createElement('div', { className: 'mc-librarySection' },
+        React.createElement('div', { className: 'mc-libraryLabel' }, '计时卡片'),
+        cards.length === 0
+          ? React.createElement('div', { className: 'mc-hint' }, '还没有计时卡片。')
+          : cards.map((card) => React.createElement('div', { className: 'mc-libraryRow', key: card.id },
+            React.createElement('div', { className: 'mc-libraryMain' },
+              React.createElement('div', { className: 'mc-libraryTitle' }, card.label),
+              React.createElement('div', { className: 'mc-libraryMeta' }, durationShort(card.totalMs))),
+            React.createElement('button', {
+              type: 'button', className: 'mc-primary',
+              onClick: () => { startTimerCard(card); ui.timerLibraryOpen = false; emit() },
+            }, React.createElement(IconPlay, { size: 11 }), '开始'),
+            React.createElement('button', {
+              type: 'button', className: 'mc-secondary',
+              onClick: () => { ui.timerLibraryOpen = false; ui.timerCardEditor = { card }; emit() },
+            }, '编辑')))),
+      React.createElement('button', {
+        type: 'button', className: 'mc-addAlarm', style: { marginTop: 14, maxWidth: 180 },
+        onClick: () => { ui.timerLibraryOpen = false; ui.timerCardEditor = { card: null }; emit() },
+      }, '＋ 新建计时卡片')))
+  }
+
+  function McNoiseDialog() {
+    useStore()
+    const noise = ui.noise
+    return React.createElement('div', {
+      className: 'mc-scrim',
+      onMouseDown: (event) => {
+        if (event.target === event.currentTarget) { ui.noiseOpen = false; emit() }
+      },
+    }, React.createElement('div', { className: 'mc-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '白噪音' },
+      React.createElement('div', { className: 'mc-modalHead' },
+        React.createElement('div', null,
+          React.createElement('h3', { style: { margin: 0 } }, '白噪音'),
+          React.createElement('div', { className: 'mc-modalSub' }, '用 Web Audio 生成，不依赖音频文件；离开页面会停止。')),
+        React.createElement('button', {
+          type: 'button', className: 'mc-modalClose', 'aria-label': '关闭',
+          onClick: () => { ui.noiseOpen = false; emit() },
+        }, React.createElement(IconClose, { size: 15 }))),
+      React.createElement('div', { className: 'mc-noiseOptions' },
+        MC_NOISE_TYPES.map(([value, label]) => React.createElement('button', {
+          key: value,
+          type: 'button',
+          className: 'mc-noiseType',
+          'data-active': noise.type === value ? 'true' : 'false',
+          onClick: () => setNoiseType(value),
+        }, label))),
+      React.createElement('div', { className: 'mc-toggleLine' },
+        React.createElement('span', null, '音量'),
+        React.createElement('span', null, Math.round(noise.volume * 100) + '%')),
+      React.createElement('input', {
+        type: 'range', className: 'mc-range', min: 0, max: 100, step: 1,
+        value: Math.round(noise.volume * 100),
+        'aria-label': '白噪音音量',
+        onChange: (event) => setNoiseVolume(Number(event.target.value) / 100),
+      }),
+      React.createElement('div', { className: 'mc-timerControls', style: { marginTop: 12 } },
+        React.createElement('button', {
+          type: 'button', className: 'mc-primary',
+          onClick: () => { if (noise.playing) stopNoise(); else startNoise() },
+        }, noise.playing ? React.createElement(IconPause, { size: 12 }) : React.createElement(IconPlay, { size: 12 }),
+          noise.playing ? '停止播放' : '开始播放'),
+        React.createElement('span', { className: 'mc-hint' }, noise.playing ? '正在播放 ' + (MC_NOISE_TYPES.find(([v]) => v === noise.type) || ['', ''])[1] : '选择噪音类型后开始'))))
+  }
+
+  function McAlarmPanel({ alarms, now, hour12, onOpen, onAdd, onToggle, onToggleAll }) {
+    const anyEnabled = alarms.some((alarm) => alarm.enabled)
+    const list = alarms.slice().sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
+      const an = a.nextAt === null || a.nextAt === undefined ? Number.MAX_SAFE_INTEGER : a.nextAt
+      const bn = b.nextAt === null || b.nextAt === undefined ? Number.MAX_SAFE_INTEGER : b.nextAt
+      return an - bn
+    })
+    return React.createElement('article', { className: 'mc-panel mc-glass', 'data-kind': 'alarm' },
+      React.createElement('div', { className: 'mc-panelHead' },
+        React.createElement('div', { className: 'mc-panelTitle' },
+          React.createElement(IconBell, { size: 17 }),
+          '闹钟',
+          React.createElement('span', { className: 'mc-count' }, alarms.length + ' 个')),
+        React.createElement('button', {
+          type: 'button', className: 'mc-iconBtn', title: anyEnabled ? '关闭全部闹钟' : '启用全部闹钟',
+          'aria-label': anyEnabled ? '关闭全部闹钟' : '启用全部闹钟',
+          onClick: onToggleAll,
+        }, React.createElement(IconCheck, { size: 15 }))),
+      list.length === 0
+        ? React.createElement('div', { className: 'mc-emptyList' }, '还没有闹钟')
+        : React.createElement('div', { className: 'mc-alarmList' },
+            list.map((alarm) => React.createElement(McAlarmRow, {
+              key: alarm.id,
+              alarm,
+              now,
+              hour12,
+              onOpen: () => onOpen(alarm),
+              onToggle: (next) => onToggle(alarm, next),
+            }))),
+      React.createElement('button', {
+        type: 'button', className: 'mc-addAlarm', onClick: onAdd,
+      }, '＋ 添加闹钟'))
+  }
+
+  function McTimerPanel({ data, now, onOpenLibrary }) {
+    useStore()
+    const active = Array.isArray(data?.timers) ? data.timers.filter((timer) => timer.fired !== true) : []
+    const timer = active[0] || null
+    const cards = Array.isArray(data?.timerCards) ? data.timerCards : []
+    const total = timer ? Math.max(1, Number(timer.totalMs) || 1) : 25 * 60_000
+    const remain = timer ? timerRemaining(timer, now) : total
+    const progress = timer ? clamp(remain / total, 0, 1) : 1
+    const circumference = 2 * Math.PI * 70
+    const paused = timer?.paused === true
+    const hint = timer
+      ? (paused ? '已暂停' : (Number.isFinite(timer.endAt) ? '预计 ' + hm(timer.endAt) + ' 结束' : durationShort(total)))
+      : '默认 25 分钟'
+    return React.createElement('article', { className: 'mc-panel mc-glass', 'data-kind': 'timer' },
+      React.createElement('div', { className: 'mc-panelHead' },
+        React.createElement('div', { className: 'mc-panelTitle' },
+          React.createElement(IconTimer, { size: 17 }),
+          '倒计时',
+          active.length > 1 ? React.createElement('span', { className: 'mc-count' }, active.length + ' 个进行中') : null),
+        React.createElement('button', {
+          type: 'button', className: 'mc-iconBtn', title: '管理计时器', 'aria-label': '管理计时器',
+          onClick: onOpenLibrary,
+        }, React.createElement(IconTimer, { size: 15 }))),
+      React.createElement('div', { className: 'mc-timerBody' },
+        React.createElement('div', { className: 'mc-ring' },
+          React.createElement('svg', { viewBox: '0 0 160 160' },
+            React.createElement('circle', { className: 'track', cx: 80, cy: 80, r: 70 }),
+            React.createElement('circle', {
+              className: 'progress', cx: 80, cy: 80, r: 70,
+              strokeDasharray: circumference,
+              strokeDashoffset: circumference * (1 - progress),
+            })),
+          React.createElement('div', { className: 'mc-ringCenter' },
+            React.createElement('div', { className: 'mc-timerValue' }, durationClock(remain)),
+            React.createElement('div', { className: 'mc-timerState' }, timer ? (paused ? '已暂停' : '正在计时') : '准备就绪'))),
+        React.createElement('div', { className: 'mc-timerInfo' },
+          React.createElement('div', { className: 'mc-timerName' }, timer?.label || '专注时段'),
+          React.createElement('div', { className: 'mc-timerHint' }, hint),
+          timer === null
+            ? React.createElement('div', { className: 'mc-timerControls' },
+                React.createElement('button', {
+                  type: 'button', className: 'mc-primary', onClick: () => startFocus(25),
+                }, React.createElement(IconPlay, { size: 12 }), '开始'),
+                React.createElement('button', {
+                  type: 'button', className: 'mc-secondary', onClick: () => toast('已准备 25 分钟专注'),
+                }, React.createElement(IconRestore, { size: 12 }), '重置'))
+            : React.createElement('div', { className: 'mc-timerControls' },
+                React.createElement('button', {
+                  type: 'button', className: 'mc-primary',
+                  onClick: () => timerAction(paused ? 'resume' : 'pause', { id: timer.id }, paused ? '已继续' : '已暂停'),
+                }, paused ? React.createElement(IconPlay, { size: 12 }) : React.createElement(IconPause, { size: 12 }), paused ? '继续' : '暂停'),
+                React.createElement('button', {
+                  type: 'button', className: 'mc-secondary',
+                  onClick: () => timerAction('extend', { id: timer.id, minutes: 1 }, '已加 1 分钟'),
+                }, '+1 分钟'),
+                React.createElement('button', {
+                  type: 'button', className: 'mc-secondary',
+                  onClick: () => timerAction('cancel', { id: timer.id }, '已取消倒计时'),
+                }, '取消')))),
+      React.createElement('div', { className: 'mc-timerCards' },
+        cards.slice(0, 3).map((card) => React.createElement('button', {
+          key: card.id,
+          type: 'button',
+          className: 'mc-timerChip',
+          title: '开始「' + card.label + '」',
+          onClick: () => startTimerCard(card),
+        }, card.label + ' · ' + durationShort(card.totalMs))),
+        cards.length > 3 ? React.createElement('button', {
+          type: 'button', className: 'mc-timerChip', onClick: onOpenLibrary,
+        }, '更多…') : null))
+  }
+
+  function McToolsPanel({ onOpenLibrary }) {
+    useStore()
+    return React.createElement('article', { className: 'mc-panel mc-glass', 'data-kind': 'tools' },
+      React.createElement('div', { className: 'mc-panelHead' },
+        React.createElement('div', { className: 'mc-panelTitle' },
+          React.createElement(IconGrid, { size: 17 }),
+          '快捷工具'),
+        React.createElement('button', {
+          type: 'button', className: 'mc-iconBtn', title: '更多工具', 'aria-label': '更多工具',
+          onClick: () => toast('更多工具将在后续版本扩展'),
+        }, React.createElement(IconPlus, { size: 15 }))),
+      React.createElement('div', { className: 'mc-quickGrid' },
+        React.createElement('button', {
+          type: 'button', className: 'mc-quick', onClick: () => { setMcTab('clock'); mcScroll('mc-world') },
+        }, React.createElement(IconGlobe, { size: 21 }), '世界时钟'),
+        React.createElement('button', {
+          type: 'button', className: 'mc-quick', onClick: () => mcScroll('mc-stopwatch'),
+        }, React.createElement(IconStopwatch, { size: 21 }), '秒表'),
+        React.createElement('button', {
+          type: 'button', className: 'mc-quick', onClick: onOpenLibrary,
+        }, React.createElement(IconTimer, { size: 21 }), '计时器'),
+        React.createElement('button', {
+          type: 'button', className: 'mc-quick', onClick: () => startFocus(25),
+        }, React.createElement(IconFocus, { size: 21 }), '专注模式'),
+        React.createElement('button', {
+          type: 'button', className: 'mc-quick', 'data-on': ui.noise.playing ? 'true' : 'false',
+          onClick: () => { ui.noiseOpen = true; emit() },
+        }, React.createElement(IconMusic, { size: 21 }), ui.noise.playing ? '白噪音 · 开' : '白噪音'),
+        React.createElement('button', {
+          type: 'button', className: 'mc-quick', onClick: () => { ui.settingsOpen = true; emit() },
+        }, React.createElement(IconSettings, { size: 21 }), '偏好设置')))
+  }
+
+  function McDecor() {
+    return React.createElement('div', { className: 'mc-decor', 'aria-hidden': 'true' },
+      React.createElement('img', { className: 'mc-petal mc-petal1', src: API + '/decorations/petal.svg', alt: '' }),
+      React.createElement('img', { className: 'mc-petal mc-petal2', src: API + '/decorations/petal.svg', alt: '' }),
+      React.createElement('img', { className: 'mc-sparkle mc-sparkle1', src: API + '/decorations/sparkle.svg', alt: '' }),
+      React.createElement('img', { className: 'mc-sparkle mc-sparkle2', src: API + '/decorations/sparkle.svg', alt: '' }))
+  }
+
+  function McDashboard() {
+    useStore()
+    const now = useNow()
+    const data = ui.data
+    const alarms = Array.isArray(data?.alarms) ? data.alarms : []
+    const timers = Array.isArray(data?.timers) ? data.timers : []
+    const timerCards = Array.isArray(data?.timerCards) ? data.timerCards : []
+    const realtime = ui.realtime
+    const filter = ui.mcFilter
+    const activeCount = timers.filter((timer) => timer.fired !== true).length
+
+    async function toggleAllAlarms() {
+      const target = !alarms.some((alarm) => alarm.enabled)
+      try {
+        for (const alarm of alarms) {
+          if (alarm.enabled !== target) await rpc('/alarms/toggle', { id: alarm.id, enabled: target })
+        }
+        toast(target ? '已启用全部闹钟' : '已关闭全部闹钟')
+      } catch (error) {
+        toast(error?.message || String(error), 'error')
+      }
+    }
+
+    function jump(tab) {
+      setMcTab(tab)
+      if (tab === 'clock') mcScroll('mc-top')
+      else mcScroll('mc-world')
+    }
+
+    return React.createElement('div', {
+      className: 'mc-app',
+      id: 'mc-app',
+      style: { '--mc-glass-alpha': String(Math.round(ui.pageTone.clockOpacity * 55) / 100) },
+    },
+      React.createElement(McDecor),
+      React.createElement('header', { className: 'mc-topbar', id: 'mc-top' },
+        React.createElement('div', { className: 'mc-brand' },
+          React.createElement('span', { className: 'mc-brandMark' }, React.createElement(IconBell, { size: 18, filled: true })),
+          React.createElement('span', null, '时钟'),
+          React.createElement('span', {
+            className: 'mc-sync',
+            'data-state': realtime === 'live' ? 'live' : (realtime === 'reconnecting' || realtime === 'polling' ? 'reconnecting' : 'down'),
+            title: '需要 DSH 桌面端保持运行',
+          }, React.createElement('i'), realtime === 'live' ? '已同步' : realtime === 'polling' ? '轮询中' : realtime === 'reconnecting' ? '重连中' : '连接中断')),
+        React.createElement('div', { className: 'mc-actions' },
+          React.createElement('button', {
+            type: 'button', className: 'mc-ghost',
+            onClick: () => { ui.themeOpen = !ui.themeOpen; emit() },
+          }, React.createElement(IconPalette, { size: 15 }), '背景主题'),
+          React.createElement('button', {
+            type: 'button', className: 'mc-ghost',
+            onClick: () => { ui.backgroundOpen = true; emit() },
+          }, React.createElement(IconImage, { size: 15 }), '图片素材'),
+          React.createElement('button', {
+            type: 'button', className: 'mc-ghost',
+            onClick: () => { ui.soundsOpen = true; emit() },
+          }, React.createElement(IconMusic, { size: 15 }), '铃声库'),
+          React.createElement('button', {
+            type: 'button', className: 'mc-ghost',
+            onClick: () => { ui.settingsOpen = true; emit() },
+          }, React.createElement(IconSettings, { size: 15 }), '设置'))),
+      React.createElement('div', { className: 'mc-subnav' },
+        React.createElement('div', { className: 'mc-tabs' },
+          MC_TABS.map(([value, label]) => React.createElement('button', {
+            key: value,
+            type: 'button',
+            className: 'mc-tab',
+            'data-active': ui.mcTab === value ? 'true' : 'false',
+            onClick: () => jump(value),
+          }, label))),
+        React.createElement('div', { className: 'mc-subRight' },
+          React.createElement('div', { className: 'mc-segment', role: 'group', 'aria-label': '时间格式' },
+            React.createElement('button', {
+              type: 'button', 'data-active': ui.clockHour12 ? 'false' : 'true',
+              onClick: () => setClockPref({ clockHour12: false }),
+            }, '24H'),
+            React.createElement('button', {
+              type: 'button', 'data-active': ui.clockHour12 ? 'true' : 'false',
+              onClick: () => setClockPref({ clockHour12: true }),
+            }, '12H'),
+            React.createElement('button', {
+              type: 'button', 'data-active': ui.clockSeconds ? 'true' : 'false',
+              title: '显示秒',
+              onClick: () => setClockPref({ clockSeconds: !ui.clockSeconds }),
+            }, '秒')))),
+      React.createElement('main', { className: 'mc-main' },
+        React.createElement(McWorldPanel, { data, now }),
+        React.createElement('div', { className: 'mc-sectionHead' },
+          React.createElement('div', null,
+            React.createElement('span', { className: 'mc-sectionTitle' }, '卡片面板'),
+            React.createElement('span', { className: 'mc-sectionSub' }, '闹钟、倒计时与快捷工具')),
+          React.createElement('div', { className: 'mc-filters' },
+            MC_FILTERS.map(([value, label]) => React.createElement('button', {
+              key: value,
+              type: 'button',
+              className: 'mc-filter',
+              'data-active': filter === value ? 'true' : 'false',
+              onClick: () => setMcFilter(value),
+            }, label)))),
+        React.createElement('section', { className: 'mc-cards', 'data-filter': filter },
+          React.createElement(McAlarmPanel, {
+            alarms,
+            now,
+            hour12: ui.clockHour12,
+            onOpen: (alarm) => { ui.editor = { alarm }; emit() },
+            onAdd: () => { ui.editor = { alarm: null }; emit() },
+            onToggle: (alarm, enabled) => toggleAlarm(alarm, enabled),
+            onToggleAll: toggleAllAlarms,
+          }),
+          React.createElement(McTimerPanel, {
+            data,
+            now,
+            onOpenLibrary: () => { ui.timerLibraryOpen = true; emit() },
+          }),
+          React.createElement(McToolsPanel, {
+            onOpenLibrary: () => { ui.timerLibraryOpen = true; emit() },
+          })),
+        React.createElement('div', { className: 'mc-ornament', 'aria-hidden': 'true' },
+          React.createElement('img', { src: API + '/decorations/ornament-divider.svg', alt: '' })),
+        React.createElement('section', { className: 'mc-bottom' },
+          React.createElement(McStopwatchCard),
+          React.createElement(McTipCard, { alarms, now }))),
+      ui.themeOpen ? React.createElement(McThemePopover, { data }) : null,
+      ui.timerLibraryOpen ? React.createElement(McLibraryDialog, { data, now }) : null,
+      ui.noiseOpen ? React.createElement(McNoiseDialog) : null)
+  }
+
   function Panel() {
     useStore()
     const data = ui.data
+    const realtime = ui.realtime
 
     React.useEffect(() => {
       if (ui.data === null) refreshState()
     }, [])
 
-    const header = React.createElement('div', { className: 'ac-head' },
-      React.createElement('div', { className: 'ac-brand' },
-        React.createElement(IconBell, { size: 17, filled: true }),
-        React.createElement('span', { className: 'ac-title' }, '闹钟')),
-      React.createElement('div', { className: 'ac-headActions' },
-        React.createElement('span', { className: 'ac-headScope' }, '全局'),
-        React.createElement('button', {
-          type: 'button',
-          className: 'ac-ghost',
-          title: '全局铃声库（闹钟和倒计时卡片共用）',
-          onClick: () => { ui.soundsOpen = true; emit() },
-        }, React.createElement(IconMusic, { size: 14 }), '铃声库'),
-        React.createElement('button', {
-          type: 'button',
-          className: 'ac-ghost',
-          title: '全局设置',
-          onClick: () => { ui.settingsOpen = true; emit() },
-        }, React.createElement(IconSliders, { size: 14 }), '设置'),
-        hostSupportsZones() ? React.createElement('button', {
-          type: 'button',
-          className: 'ac-ghost',
-          title: '页面背景 / 图片素材',
-          onClick: () => { ui.backgroundOpen = true; emit() },
-        }, React.createElement(IconImage, { size: 14 }), '图片素材') : null))
-
-    const pageBackground = React.createElement('div', { className: 'ac-pageBg', 'aria-hidden': 'true' },
+    const pageBackground = React.createElement('div', {
+      className: 'ac-pageBg',
+      'aria-hidden': 'true',
+      style: {
+        opacity: ui.pageTone.opacity,
+        '--ac-bg-brightness': String(ui.pageTone.brightness),
+      },
+    },
       React.createElement(BackgroundLayer, { background: data?.background || DEFAULT_BACKGROUND }),
       React.createElement('span', { className: 'ac-pageScrim' }))
 
     if (data === null) {
       const body = ui.status === 'error'
-        ? React.createElement('div', { className: 'ac-empty' },
-          React.createElement('div', { className: 'ac-emptyTitle' }, '读不到闹钟数据'),
-          React.createElement('div', { className: 'ac-emptyHint' }, ui.error || 'Host 端点没有响应。'),
+        ? React.createElement('div', { className: 'mc-emptyList' },
+          React.createElement('div', { className: 'mc-timerName' }, '读不到闹钟数据'),
+          React.createElement('div', { className: 'mc-hint', style: { marginTop: 8 } }, ui.error || 'Host 端点没有响应。'),
           React.createElement('button', {
-            type: 'button',
-            className: 'ac-ghost',
+            type: 'button', className: 'mc-primary', style: { marginTop: 14 },
             onClick: () => refreshState(),
           }, '重试'))
-        : React.createElement('div', { className: 'ac-empty' },
+        : React.createElement('div', { className: 'mc-emptyList' },
           React.createElement('span', { className: 'ac-spin' }),
-          React.createElement('div', { className: 'ac-emptyHint' }, '正在读取闹钟…'))
+          React.createElement('div', { className: 'mc-hint', style: { marginTop: 10 } }, '正在读取时钟…'))
       return React.createElement('div', {
         className: 'ac-root',
         role: 'region',
-        'aria-label': '闹钟',
-      }, pageBackground, header, React.createElement('div', { className: 'ac-scroll' }, body))
+        'aria-label': '时钟',
+      }, pageBackground,
+        React.createElement('div', { className: 'mc-app' },
+          React.createElement('header', { className: 'mc-topbar' },
+            React.createElement('div', { className: 'mc-brand' },
+              React.createElement('span', { className: 'mc-brandMark' }, React.createElement(IconBell, { size: 18, filled: true })),
+              React.createElement('span', null, '时钟'))),
+          React.createElement('main', { className: 'mc-main' },
+            React.createElement('div', { className: 'mc-panel mc-glass', style: { marginTop: 30 } }, body))))
     }
-
-    const realtime = ui.realtime
-    const foot = React.createElement('div', { className: 'ac-foot' },
-      React.createElement('span', { className: 'ac-footDot', 'data-state': realtime === 'live' ? 'live' : (realtime === 'reconnecting' || realtime === 'polling' ? 'reconnecting' : 'down') }),
-      React.createElement('span', null, realtime === 'live' ? '实时同步已连接' : realtime === 'polling' ? '轮询同步中' : realtime === 'reconnecting' ? '正在重连…' : '连接中断'),
-      React.createElement('span', { className: 'ac-footSpacer' }),
-      React.createElement('span', null, '需要 DSH 桌面端保持运行'))
 
     return React.createElement('div', {
       className: 'ac-root',
       role: 'region',
-      'aria-label': '闹钟',
+      'aria-label': '时钟',
     },
       pageBackground,
-      header,
-      React.createElement('div', { className: 'ac-scroll' },
-        React.createElement(HomeView),
-        foot),
+      React.createElement(McDashboard),
       ui.editor !== null ? React.createElement(Editor, { key: ui.editor.alarm === null ? 'new' : ui.editor.alarm.id, alarm: ui.editor.alarm }) : null,
       ui.timerCardEditor !== null ? React.createElement(TimerCardEditor, {
         key: ui.timerCardEditor.card === null ? 'new-card' : ui.timerCardEditor.card.id,
@@ -4843,7 +6056,6 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-alarm-clock', factory: (require) 
       ui.backgroundOpen && hostSupportsZones() ? React.createElement(BackgroundDialog) : null,
       ui.cityPickerOpen ? React.createElement(CityPicker) : null)
   }
-
   // -------------------------------------------------------------------------
   // 注册
   // -------------------------------------------------------------------------

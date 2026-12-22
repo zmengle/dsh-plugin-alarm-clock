@@ -17,10 +17,13 @@
 
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { extname, join } from 'node:path'
+import { dirname, extname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 
 /** 版本号：跟着 package.json 走（手工同步）。 */
-const PACKAGE_VERSION = '0.7.0'
+const PACKAGE_VERSION = '1.0.2'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-alarm-clock'
@@ -112,6 +115,18 @@ const BUILTIN_BACKGROUNDS = [
 ]
 const BUILTIN_BACKGROUND_IDS = new Set(BUILTIN_BACKGROUNDS.map((bg) => bg.id))
 const DEFAULT_BACKGROUND = { kind: 'builtin', id: 'midnight' }
+
+/** 1.0 Moonlit 内置壁纸（随插件发布，不在用户数据里重复占空间）。 */
+const WALLPAPERS = [
+  { id: '01-moonlit-temple-lake', name: '月夜樱花', file: '01-moonlit-temple-lake.png', thumb: '01-moonlit-temple-lake-thumb.webp' },
+  { id: '02-dreamy-cherry-blossom-lake', name: '樱湖幻境', file: '02-dreamy-cherry-blossom-lake.webp', thumb: '02-dreamy-cherry-blossom-lake-thumb.webp' },
+  { id: '03-moonfall-waterfall', name: '樱花瀑布', file: '03-moonfall-waterfall.png', thumb: '03-moonfall-waterfall-thumb.webp' },
+  { id: '04-moonlit-mountain-valley', name: '月光山境', file: '04-moonlit-mountain-valley.webp', thumb: '04-moonlit-mountain-valley-thumb.webp' },
+  { id: '05-moonlit-temple-lights', name: '灯火古寺', file: '05-moonlit-temple-lights.png', thumb: '05-moonlit-temple-lights-thumb.webp' },
+]
+const WALLPAPER_IDS = new Set(WALLPAPERS.map((item) => item.id))
+const DEFAULT_WALLPAPER = { kind: 'wallpaper', id: WALLPAPERS[0].id }
+const DECORATIONS = new Set(['petal.svg', 'sparkle.svg', 'ornament-divider.svg'])
 
 /** 支持的背景图片扩展名 / MIME。 */
 const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'])
@@ -468,6 +483,8 @@ function sanitizeBackgroundViews(raw, backgroundIds) {
     const [kind, id] = String(key).split(':')
     if (kind === 'builtin' && BUILTIN_BACKGROUND_IDS.has(id)) {
       out[key] = sanitizeBackgroundView(value)
+    } else if (kind === 'wallpaper' && WALLPAPER_IDS.has(id)) {
+      out[key] = sanitizeBackgroundView(value)
     } else if (kind === 'file' && backgroundIds.has(id)) {
       out[key] = sanitizeBackgroundView(value)
     }
@@ -539,6 +556,7 @@ export function apply(ctx, config) {
       return
     }
     const now = Date.now()
+    state.settings.background = { ...DEFAULT_WALLPAPER }
     const cards = [
       { label: '番茄钟', totalMs: 25 * 60_000, sound: { kind: 'builtin', id: 'chime' }, background: { kind: 'builtin', id: 'aurora' }, remindBeforeMinutes: 5 },
       { label: '泡面', totalMs: 5 * 60_000, sound: { kind: 'builtin', id: 'marimba' }, background: { kind: 'builtin', id: 'dusk' }, remindBeforeMinutes: 0 },
@@ -808,6 +826,9 @@ export function apply(ctx, config) {
       if (input.kind === 'builtin' && BUILTIN_BACKGROUND_IDS.has(input.id)) {
         return { kind: 'builtin', id: input.id }
       }
+      if (input.kind === 'wallpaper' && WALLPAPER_IDS.has(input.id)) {
+        return { kind: 'wallpaper', id: input.id }
+      }
     }
     return { ...DEFAULT_BACKGROUND }
   }
@@ -821,6 +842,9 @@ export function apply(ctx, config) {
     }
     if (input.kind === 'builtin' && BUILTIN_BACKGROUND_IDS.has(input.id)) {
       return { kind: 'builtin', id: input.id }
+    }
+    if (input.kind === 'wallpaper' && WALLPAPER_IDS.has(input.id)) {
+      return { kind: 'wallpaper', id: input.id }
     }
     return null
   }
@@ -918,6 +942,17 @@ export function apply(ctx, config) {
 
   function backgroundView(background) {
     const view = state.settings.backgroundViews[backgroundKey(background)] || defaultBackgroundView()
+    if (background !== null && background !== undefined && background.kind === 'wallpaper' && WALLPAPER_IDS.has(background.id)) {
+      const paper = WALLPAPERS.find((item) => item.id === background.id) || WALLPAPERS[0]
+      return {
+        kind: 'wallpaper',
+        id: paper.id,
+        name: paper.name,
+        url: `${API_PREFIX}/wallpapers/${paper.file}`,
+        thumb: `${API_PREFIX}/wallpapers/${paper.thumb}`,
+        view,
+      }
+    }
     if (background !== null && background !== undefined && background.kind === 'builtin') {
       const preset = BUILTIN_BACKGROUNDS.find((bg) => bg.id === background.id) || BUILTIN_BACKGROUNDS[0]
       return { kind: 'builtin', id: preset.id, name: preset.name, view }
@@ -1044,7 +1079,13 @@ export function apply(ctx, config) {
         .sort((a, b) => timerView(a, now).remainingMs - timerView(b, now).remainingMs)
         .map((timer) => timerView(timer, now)),
       timerCards: state.timerCards.map(timerCardView),
-      capabilities: { timerCards: true, reminders: true, alarmBackground: true },
+      capabilities: { timerCards: true, reminders: true, alarmBackground: true, wallpapers: true },
+      wallpapers: WALLPAPERS.map((item) => ({
+        id: item.id,
+        name: item.name,
+        url: `${API_PREFIX}/wallpapers/${item.file}`,
+        thumb: `${API_PREFIX}/wallpapers/${item.thumb}`,
+      })),
       sounds: state.sounds.map((sound) => ({
         id: sound.id,
         name: sound.name,
@@ -1895,6 +1936,53 @@ export function apply(ctx, config) {
         serveAudio(req, res, sound)
         return
       }
+      if (action.startsWith('/decorations/')) {
+        const name = decodeURIComponent(action.slice('/decorations/'.length))
+        if (!DECORATIONS.has(name)) {
+          sendJson(res, 404, { ok: false, error: '没有这个装饰' })
+          return
+        }
+        const file = join(PLUGIN_DIR, 'assets', 'decorations', name)
+        let size = 0
+        try { size = statSync(file).size } catch {
+          sendJson(res, 404, { ok: false, error: '装饰文件缺失' })
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'image/svg+xml',
+          'cache-control': 'public, max-age=604800, immutable',
+          'content-length': String(size),
+        })
+        if (req.method === 'HEAD') { res.end(); return }
+        const stream = createReadStream(file)
+        stream.on('error', () => { try { res.destroy() } catch { /* 已经断开 */ } })
+        stream.pipe(res)
+        return
+      }
+      if (action.startsWith('/wallpapers/')) {
+        const name = decodeURIComponent(action.slice('/wallpapers/'.length))
+        const paper = WALLPAPERS.find((item) => item.file === name || item.thumb === name)
+        if (paper === undefined) {
+          sendJson(res, 404, { ok: false, error: '没有这个壁纸' })
+          return
+        }
+        const file = join(PLUGIN_DIR, 'assets', 'wallpapers', name)
+        let size = 0
+        try { size = statSync(file).size } catch {
+          sendJson(res, 404, { ok: false, error: '壁纸文件缺失' })
+          return
+        }
+        res.writeHead(200, {
+          'content-type': name.endsWith('.png') ? 'image/png' : 'image/webp',
+          'cache-control': 'public, max-age=604800, immutable',
+          'content-length': String(size),
+        })
+        if (req.method === 'HEAD') { res.end(); return }
+        const stream = createReadStream(file)
+        stream.on('error', () => { try { res.destroy() } catch { /* 已经断开 */ } })
+        stream.pipe(res)
+        return
+      }
       if (action.startsWith('/backgrounds/')) {
         const id = decodeURIComponent(action.slice('/backgrounds/'.length))
         const background = state.backgrounds.find((bg) => bg.id === id)
@@ -2082,6 +2170,10 @@ export function apply(ctx, config) {
       }
       if (body?.kind === 'builtin' && selected.id !== body?.id) {
         sendJson(res, 400, { ok: false, error: '没有这个内置背景' })
+        return
+      }
+      if (body?.kind === 'wallpaper' && selected.id !== body?.id) {
+        sendJson(res, 400, { ok: false, error: '没有这个内置壁纸' })
         return
       }
       if (body?.view !== undefined) {
